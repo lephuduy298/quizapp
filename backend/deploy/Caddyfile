@@ -1,0 +1,6 @@
+# Set QUIZAI_DOMAIN in the Caddy service environment to the API domain.
+# Caddy terminates TLS, redirects HTTP, and overwrites forwarding headers.
+{$QUIZAI_DOMAIN} {
+    reverse_proxy 127.0.0.1:3000
+    # Do not enable request access logs containing user-controlled URLs.
+}

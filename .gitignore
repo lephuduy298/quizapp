@@ -17,3 +17,9 @@ local.properties
 .env
 .env.example
 debug.keystore
+backend/node_modules/
+backend/dist/
+backend/coverage/
+backend/.env.*
+!backend/.env.example
+.superpowers/
