@@ -1,20 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import { Writable } from 'node:stream';
-import { Pool } from 'pg';
+import type { RowDataPacket } from 'mysql2/promise';
+import { createPool, readConfig } from '../src/config.js';
 import { verify } from 'argon2';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { migrate } from '../src/db.js';
 
 const testUrl = process.env.TEST_DATABASE_URL ??
-  'postgresql://quizai_test:local_test_only@127.0.0.1:55432/quizai_auth_test';
+  'mysql://quizai_test:local_test_only@127.0.0.1:53306/quizai_auth_test';
 const parsedUrl = new URL(testUrl);
 if (!parsedUrl.pathname.endsWith('_test') || !['localhost', '127.0.0.1'].includes(parsedUrl.hostname)) {
   throw new Error('Tests require a dedicated localhost database whose name ends with _test.');
 }
-const schema = `auth_test_${randomUUID().replaceAll('-', '')}`;
-const admin = new Pool({ connectionString: testUrl });
-const pool = new Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+const schema = `quizai_auth_test_${randomUUID().replaceAll('-', '')}_test`;
+const admin = createPool(readConfig({ DATABASE_URL: testUrl }));
+const suiteUrl = new URL(testUrl);
+suiteUrl.pathname = `/${schema}`;
+const pool = createPool(readConfig({ DATABASE_URL: suiteUrl.toString() }));
+async function rows(sql: string): Promise<RowDataPacket[]> {
+  return (await pool.query<RowDataPacket[]>(sql))[0];
+}
 const password = 'Mật khẩu an toàn 🔒 123';
 let now: number;
 let logLines: string[];
@@ -42,11 +48,11 @@ async function signedIn(username = 'alice'): Promise<Tokens> {
 const me = (token: string) => app.inject({ url: '/auth/me', headers: { authorization: `Bearer ${token}` } });
 
 beforeAll(async () => {
-  await admin.query(`CREATE SCHEMA ${schema}`);
+  await admin.query(`CREATE DATABASE ${schema} CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin`);
   await migrate(pool);
 });
 beforeEach(async () => {
-  await pool.query('TRUNCATE users, sessions, refresh_tokens, auth_limits CASCADE');
+  for (const table of ['refresh_tokens', 'sessions', 'users', 'auth_limits']) await pool.query(`DELETE FROM ${table}`);
   now = Date.UTC(2026, 10, 30, 2);
   logLines = [];
   app = await makeApp();
@@ -55,7 +61,7 @@ beforeEach(async () => {
 afterEach(async () => { await app?.close(); });
 afterAll(async () => {
   await pool.end();
-  await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+  await admin.query(`DROP DATABASE IF EXISTS ${schema}`);
   await admin.end();
 });
 
@@ -63,13 +69,13 @@ describe('registration and password storage', () => {
   it('stores separate Argon2id salted hashes, never the original password', async () => {
     expect((await register()).statusCode).toBe(201);
     expect((await register('bob')).statusCode).toBe(201);
-    const rows = (await pool.query('SELECT * FROM users ORDER BY username')).rows;
-    expect(rows).toHaveLength(2);
-    expect(rows[0].password_hash).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
-    expect(rows[0].password_hash).not.toBe(rows[1].password_hash);
-    expect(await verify(rows[0].password_hash, password)).toBe(true);
-    expect(await verify(rows[0].password_hash, 'wrong')).toBe(false);
-    expect(JSON.stringify(rows)).not.toContain(password);
+    const users = await rows('SELECT * FROM users ORDER BY username');
+    expect(users).toHaveLength(2);
+    expect(users[0]!.password_hash).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/);
+    expect(users[0]!.password_hash).not.toBe(users[1]!.password_hash);
+    expect(await verify(users[0]!.password_hash, password)).toBe(true);
+    expect(await verify(users[0]!.password_hash, 'wrong')).toBe(false);
+    expect(JSON.stringify(users)).not.toContain(password);
   });
 
   it('normalizes username and returns an immutable ID rather than accepting ownerId', async () => {
@@ -84,7 +90,7 @@ describe('registration and password storage', () => {
   it('makes concurrent duplicate registration safe', async () => {
     const responses = await Promise.all([register(), register(' ALICE ')]);
     expect(responses.map(r => r.statusCode).sort()).toEqual([201, 409]);
-    expect((await pool.query('SELECT count(*)::int AS n FROM users')).rows[0].n).toBe(1);
+    expect((await rows('SELECT count(*) AS n FROM users'))[0]!.n).toBe(1);
   });
 
   it('accepts 15–128 Unicode code points and preserves whitespace in passwords', async () => {
@@ -111,7 +117,7 @@ describe('registration and password storage', () => {
   });
 });
 
-describe('login throttling persisted in PostgreSQL', () => {
+describe('login throttling persisted in MySQL', () => {
   it('returns the same failure for unknown accounts and wrong passwords', async () => {
     await register();
     const known = await login('alice', 'wrong');
@@ -180,8 +186,8 @@ describe('sessions, refresh rotation and revocation', () => {
     expect(Date.parse(tokens.accessExpiresAt) - now).toBe(15 * 60_000);
     expect(Date.parse(tokens.refreshExpiresAt) - now).toBe(7 * 24 * 60 * 60_000);
     const stored = JSON.stringify([
-      ...(await pool.query('SELECT * FROM sessions')).rows,
-      ...(await pool.query('SELECT * FROM refresh_tokens')).rows,
+      ...await rows('SELECT * FROM sessions'),
+      ...await rows('SELECT * FROM refresh_tokens'),
     ]);
     expect(stored).not.toContain(tokens.accessToken);
     expect(stored).not.toContain(tokens.refreshToken);
@@ -271,7 +277,7 @@ describe('sessions, refresh rotation and revocation', () => {
     ]);
     await app.close(); app = await makeApp();
     expect((await me(initial.accessToken)).statusCode).toBe(401);
-    expect((await pool.query('SELECT revoked_at FROM sessions')).rows[0].revoked_at).not.toBeNull();
+    expect((await rows('SELECT revoked_at FROM sessions'))[0]!.revoked_at).not.toBeNull();
   });
 
   it('returns sanitized errors and never logs payloads, tokens or credentials in URLs', async () => {
@@ -304,6 +310,34 @@ describe('sessions, refresh rotation and revocation', () => {
     const initial = await signedIn();
     await Promise.all([migrate(pool), migrate(pool)]);
     expect((await me(initial.accessToken)).statusCode).toBe(200);
-    expect((await pool.query('SELECT count(*)::int AS n FROM schema_migrations')).rows[0].n).toBe(1);
+    expect((await rows('SELECT count(*) AS n FROM schema_migrations'))[0]!.n).toBe(1);
+  });
+
+  it('keeps accented usernames distinct in both account data and lockout counters', async () => {
+    expect((await register('tuan', 'First-account-password')).statusCode).toBe(201);
+    expect((await register('tuấn', 'Second-account-password')).statusCode).toBe(201);
+    for (let i = 0; i < 5; i++) await login('tuan', 'wrong');
+    expect((await login('tuấn', 'Second-account-password')).statusCode).toBe(200);
+    expect((await login('tuan', 'First-account-password')).statusCode).toBe(429);
+  });
+
+  it('stores and compares millisecond UTC expiry regardless of the host timezone', async () => {
+    now += 123;
+    const initial = await signedIn();
+    const stored = (await rows('SELECT access_expires_at FROM sessions'))[0]!.access_expires_at;
+    expect(stored).toBeInstanceOf(Date);
+    expect(stored.toISOString()).toBe(initial.accessExpiresAt);
+    now = Date.parse(initial.accessExpiresAt) - 1;
+    expect((await me(initial.accessToken)).statusCode).toBe(200);
+    now++;
+    expect((await me(initial.accessToken)).statusCode).toBe(401);
+  });
+
+  it('resumes an interrupted migration with some tables already created', async () => {
+    await pool.query('DELETE FROM schema_migrations');
+    await pool.query('DROP TABLE auth_limits');
+    await migrate(pool);
+    expect((await signedIn()).user.username).toBe('alice');
+    expect((await rows('SELECT count(*) AS n FROM schema_migrations'))[0]!.n).toBe(1);
   });
 });

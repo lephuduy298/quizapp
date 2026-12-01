@@ -6,7 +6,7 @@
 
 **Architecture:** Backend quản lý tài khoản, phiên và Gemini proxy. Android giữ Room mã hóa, định danh owner bằng ID backend, khóa local bằng sinh trắc học và kiểm tra dữ liệu ở các trust boundary.
 
-**Tech Stack:** Android Kotlin/Compose/Room/Retrofit hiện có; AndroidX Biometric, SQLCipher; backend đề xuất TypeScript/Fastify/PostgreSQL.
+**Tech Stack:** Android Kotlin/Compose/Room/Retrofit hiện có; AndroidX Biometric, SQLCipher; backend TypeScript/Fastify/MySQL 8.4 LTS theo lựa chọn người dùng ngày 01/12/2026.
 
 **Spec:** `docs/superpowers/specs/2026-11-30-security-design.md` — đọc cùng kế hoạch này.
 
@@ -51,7 +51,7 @@
 - [x] Thêm test access hết hạn, logout, refresh reuse và hai refresh cạnh tranh; rotation/revocation nguyên tử, token raw không xuất hiện trong database/log.
 - [x] Thiết lập `npm ci`, `npm test`, `npm run typecheck`, `npm run build` trong package.json và database test cô lập. Xác nhận test thiếu tính năng thất bại rồi triển khai tối thiểu để pass.
 - [x] Dùng Argon2id và chính sách spec; đặt unique/index/migration, HTTPS deployment config và env mẫu không chứa bí mật. Rate limiting login bền qua restart; không tiết lộ tài khoản qua lỗi hoặc nhánh bỏ qua hash quá nhanh.
-- [x] Chạy `npm test -- auth.test.ts` và toàn bộ 28 test, `npm run typecheck`, `npm run build`; kiểm chứng hash, expiry, counters bằng integration test PostgreSQL. Commit riêng sau khi kiểm tra diff.
+- [x] Chạy `npm test -- auth.test.ts`, toàn bộ test, `npm run typecheck`, `npm run build`; kiểm chứng hash, expiry, counters bằng integration test MySQL. Bản đầu 28 test PostgreSQL đã được thay bằng bộ test MySQL có thêm ca collation/UTC/phục hồi migration. Chi tiết tại `docs/security/mysql-transition.md`.
 
 ## Task 2: Android dùng phiên backend, ngừng lưu mật khẩu
 
@@ -120,7 +120,7 @@
 - [ ] Dùng Gemini fake viết integration tests: thiếu/hết hạn/thu hồi token bị từ chối; 5 requests/phút, 30 upstream/ngày và budget chung 300/ngày; ranh giới UTC, hai request tranh slot cuối; login account B không dùng quota A.
 - [ ] Viết test idempotency: retry cùng key không gọi upstream hai lần; khác owner không đọc kết quả nhau; khác body bị conflict. Pending trả 202; đã xử lý trả 409 `RESULT_ALREADY_PROCESSED`; crash sau gửi upstream trả 409 `UPSTREAM_OUTCOME_UNKNOWN`. Không persist nội dung AI, không tự gửi lại; metadata đến hết phiên server theo spec. Giới hạn concurrency/timeouts và chi phí của retry phải được tính.
 - [ ] Viết backend validation tests và triển khai `ai/validation.ts` với toàn bộ giới hạn ảnh, prompt, JSON và explanation trong spec ngay ở task này; lỗi không gọi upstream hoặc không trả dữ liệu không hợp lệ. Task 7 dùng lại contract này để kiểm tra phía Android.
-- [ ] Triển khai proxy một dịch vụ, giữ key chỉ ở backend runtime, fixed upstream/model và max output token. AI service gọi validator trước trả kết quả. Triển khai quota PostgreSQL nguyên tử; chưa cần Redis.
+- [ ] Triển khai proxy một dịch vụ, giữ key chỉ ở backend runtime, fixed upstream/model và max output token. AI service gọi validator trước trả kết quả. Triển khai quota MySQL nguyên tử; chưa cần Redis.
 - [ ] Android dùng access token, handling refresh/Retry-After/cancel; giữ tương thích ba chức năng AI, không tự retry quota bằng logic cũ. Kiểm tra phiên/generation trước ghi dữ liệu.
 - [ ] Xóa DirectGeminiAIRepositoryImpl và GEMINI_API_KEY khỏi client build; tắt BODY logging, bỏ log raw JSON và sanitize lỗi. Kiểm tra artifact APK với key giả chuyên dụng để chứng minh key không nhúng; không in key thật khi tìm kiếm.
 - [ ] Chạy `npm test -- ai-proxy.test.ts`, unit test Android, mock end-to-end rồi smoke test Gemini thật với ít request. Cutover xong mới đổi/thu hồi key đã từng phát hành; không thực hiện thao tác tài khoản nhà cung cấp trong tác vụ lập kế hoạch. Commit riêng.

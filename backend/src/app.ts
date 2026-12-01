@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import Fastify, { LogController, type FastifyServerOptions } from 'fastify';
-import type { Pool } from 'pg';
+import type { Pool } from 'mysql2/promise';
 import { registerAuthRoutes } from './auth/routes.js';
 import { AuthError, AuthService } from './auth/service.js';
 

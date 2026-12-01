@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { argon2id, hash, verify } from 'argon2';
-import type { Pool, PoolClient } from 'pg';
+import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
 import { transaction } from '../db.js';
 import { hashToken, isToken, issueTokens, REFRESH_MS, type Principal, type SessionRow, type TokenResponse, type User } from './session.js';
 
@@ -15,8 +15,8 @@ const limited = (seconds: number) => new AuthError(429, 'AUTH_RATE_LIMITED', 'Vu
 const invalidInput = () => new AuthError(400, 'INVALID_INPUT', 'Dữ liệu không hợp lệ.');
 const points = (value: string) => [...value].length;
 
-interface LimitRow { attempts: number; window_started_at: Date; blocked_until: Date | null }
-interface UserRow extends User { password_hash: string }
+interface LimitRow extends RowDataPacket { attempts: number; window_started_at: Date; blocked_until: Date | null }
+interface UserRow extends User, RowDataPacket { password_hash: string }
 
 function normalizeUsername(input: string): string {
   const username = input.trim().toLowerCase();
@@ -24,9 +24,10 @@ function normalizeUsername(input: string): string {
   return username;
 }
 
-async function lockLimit(client: PoolClient, key: string, now: number): Promise<LimitRow> {
-  await client.query('INSERT INTO auth_limits(key,window_started_at) VALUES ($1,$2) ON CONFLICT DO NOTHING', [key, new Date(now)]);
-  return (await client.query<LimitRow>('SELECT * FROM auth_limits WHERE key=$1 FOR UPDATE', [key])).rows[0]!;
+async function lockLimit(client: PoolConnection, key: string, now: number): Promise<LimitRow> {
+  await client.execute(`INSERT INTO auth_limits(limit_key,window_started_at) VALUES (?,?)
+    ON DUPLICATE KEY UPDATE limit_key=limit_key`, [key, new Date(now)]);
+  return (await client.execute<LimitRow[]>('SELECT * FROM auth_limits WHERE limit_key=? FOR UPDATE', [key]))[0][0]!;
 }
 
 export class AuthService {
@@ -45,8 +46,8 @@ export class AuthService {
       const fresh = now >= row.window_started_at.getTime() + WINDOW_MS;
       const attempts = fresh ? 0 : row.attempts;
       if (attempts >= max) return Math.ceil((row.window_started_at.getTime() + WINDOW_MS - now) / 1000);
-      await client.query('UPDATE auth_limits SET attempts=$2,window_started_at=$3 WHERE key=$1',
-        [key, attempts + 1, fresh ? new Date(now) : row.window_started_at]);
+      await client.execute('UPDATE auth_limits SET attempts=?,window_started_at=? WHERE limit_key=?',
+        [attempts + 1, fresh ? new Date(now) : row.window_started_at, key]);
       return 0;
     });
     if (retryAfter) throw limited(retryAfter);
@@ -57,11 +58,16 @@ export class AuthService {
     if (points(password) < 15 || points(password) > 128) throw invalidInput();
     const id = randomUUID();
     const passwordHash = await hash(password, HASH_OPTIONS);
-    const created = await this.pool.query(`INSERT INTO users(id,username,display_name,password_hash)
-      VALUES ($1,$2,$3,$4) ON CONFLICT(username) DO NOTHING RETURNING id,username`,
-    [id, username, rawUsername.trim(), passwordHash]);
-    if (!created.rowCount) throw new AuthError(409, 'USERNAME_UNAVAILABLE', 'Không thể sử dụng tên đăng nhập này.');
-    return { user: created.rows[0] as User };
+    try {
+      await this.pool.execute(`INSERT INTO users(id,username,display_name,password_hash)
+        VALUES (?,?,?,?)`, [id, username, rawUsername.trim(), passwordHash]);
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ER_DUP_ENTRY') {
+        throw new AuthError(409, 'USERNAME_UNAVAILABLE', 'Không thể sử dụng tên đăng nhập này.');
+      }
+      throw error;
+    }
+    return { user: { id, username } };
   }
 
   async login(rawUsername: string, password: string): Promise<TokenResponse> {
@@ -73,17 +79,17 @@ export class AuthService {
       if (row.blocked_until && row.blocked_until.getTime() > now) {
         return limited(Math.ceil((row.blocked_until.getTime() - now) / 1000));
       }
-      const user = (await client.query<UserRow>('SELECT id,username,password_hash FROM users WHERE username=$1', [username])).rows[0];
+      const user = (await client.execute<UserRow[]>('SELECT id,username,password_hash FROM users WHERE username=?', [username]))[0][0];
       const valid = await verify(user?.password_hash ?? this.dummyHash, password);
       if (!valid || !user) {
         const reset = row.blocked_until !== null || now >= row.window_started_at.getTime() + WINDOW_MS;
         const attempts = (reset ? 0 : row.attempts) + 1;
         const blockedUntil = attempts >= 5 ? new Date(now + WINDOW_MS) : null;
-        await client.query('UPDATE auth_limits SET attempts=$2,window_started_at=$3,blocked_until=$4 WHERE key=$1',
-          [key, attempts, reset ? new Date(now) : row.window_started_at, blockedUntil]);
+        await client.execute('UPDATE auth_limits SET attempts=?,window_started_at=?,blocked_until=? WHERE limit_key=?',
+          [attempts, reset ? new Date(now) : row.window_started_at, blockedUntil, key]);
         return blockedUntil ? limited(900) : invalidCredentials();
       }
-      await client.query('UPDATE auth_limits SET attempts=0,window_started_at=$2,blocked_until=NULL WHERE key=$1', [key, new Date(now)]);
+      await client.execute('UPDATE auth_limits SET attempts=0,window_started_at=?,blocked_until=NULL WHERE limit_key=?', [new Date(now), key]);
       return issueTokens(client, { id: user.id, username: user.username }, randomUUID(), now, now + REFRESH_MS, true);
     });
     // Throw only after commit so failed attempts and replay revocation remain durable.
@@ -94,18 +100,19 @@ export class AuthService {
   async authenticate(authorization: string | undefined): Promise<Principal> {
     const raw = authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
     if (!raw) throw invalidSession();
-    const result = await this.pool.query<{ user_id: string; id: string }>(`SELECT id,user_id FROM sessions
-      WHERE access_hash=$1 AND revoked_at IS NULL AND access_expires_at>$2 AND refresh_expires_at>$2`,
-    [hashToken(raw), new Date(this.clock())]);
-    const session = result.rows[0];
+    const now = new Date(this.clock());
+    const [result] = await this.pool.execute<SessionRow[]>(`SELECT id,user_id FROM sessions
+      WHERE access_hash=? AND revoked_at IS NULL AND access_expires_at>? AND refresh_expires_at>?`,
+    [hashToken(raw), now, now]);
+    const session = result[0];
     if (!session) throw invalidSession();
     return { userId: session.user_id, sessionId: session.id };
   }
 
-  private async lockRefreshSession(client: PoolClient, raw: string): Promise<SessionRow | undefined> {
-    const token = (await client.query<{ session_id: string }>('SELECT session_id FROM refresh_tokens WHERE token_hash=$1', [hashToken(raw)])).rows[0];
+  private async lockRefreshSession(client: PoolConnection, raw: string): Promise<SessionRow | undefined> {
+    const token = (await client.execute<RowDataPacket[]>('SELECT session_id FROM refresh_tokens WHERE token_hash=?', [hashToken(raw)]))[0][0];
     if (!token) return undefined;
-    return (await client.query<SessionRow>('SELECT * FROM sessions WHERE id=$1 FOR UPDATE', [token.session_id])).rows[0];
+    return (await client.execute<SessionRow[]>('SELECT * FROM sessions WHERE id=? FOR UPDATE', [token.session_id]))[0][0];
   }
 
   async refresh(raw: string): Promise<TokenResponse> {
@@ -115,13 +122,13 @@ export class AuthService {
       const now = this.clock();
       if (!session || session.revoked_at || session.refresh_expires_at.getTime() <= now) return invalidSession();
       // Re-read after the session lock; a competing refresh may have consumed this token.
-      const token = (await client.query<{ consumed_at: Date | null }>('SELECT consumed_at FROM refresh_tokens WHERE token_hash=$1', [hashToken(raw)])).rows[0]!;
+      const token = (await client.execute<RowDataPacket[]>('SELECT consumed_at FROM refresh_tokens WHERE token_hash=?', [hashToken(raw)]))[0][0]!;
       if (token.consumed_at) {
-        await client.query('UPDATE sessions SET revoked_at=$2 WHERE id=$1', [session.id, new Date(now)]);
+        await client.execute('UPDATE sessions SET revoked_at=? WHERE id=?', [new Date(now), session.id]);
         return invalidSession();
       }
-      await client.query('UPDATE refresh_tokens SET consumed_at=$2 WHERE token_hash=$1', [hashToken(raw), new Date(now)]);
-      const user = (await client.query<User>('SELECT id,username FROM users WHERE id=$1', [session.user_id])).rows[0]!;
+      await client.execute('UPDATE refresh_tokens SET consumed_at=? WHERE token_hash=?', [new Date(now), hashToken(raw)]);
+      const user = (await client.execute<UserRow[]>('SELECT id,username FROM users WHERE id=?', [session.user_id]))[0][0]!;
       return issueTokens(client, user, session.id, now, session.refresh_expires_at.getTime(), false);
     });
     if (result instanceof AuthError) throw result;
@@ -133,18 +140,18 @@ export class AuthService {
     await transaction(this.pool, async client => {
       const session = await this.lockRefreshSession(client, raw);
       if (session && !session.revoked_at) {
-        await client.query('UPDATE sessions SET revoked_at=$2 WHERE id=$1', [session.id, new Date(this.clock())]);
+        await client.execute('UPDATE sessions SET revoked_at=? WHERE id=?', [new Date(this.clock()), session.id]);
       }
     });
   }
 
   async logoutPrincipal(principal: Principal): Promise<void> {
-    await this.pool.query('UPDATE sessions SET revoked_at=COALESCE(revoked_at,$3) WHERE id=$1 AND user_id=$2',
-      [principal.sessionId, principal.userId, new Date(this.clock())]);
+    await this.pool.execute('UPDATE sessions SET revoked_at=COALESCE(revoked_at,?) WHERE id=? AND user_id=?',
+      [new Date(this.clock()), principal.sessionId, principal.userId]);
   }
 
   async user(principal: Principal): Promise<User> {
-    const row = (await this.pool.query<User>('SELECT id,username FROM users WHERE id=$1', [principal.userId])).rows[0];
+    const row = (await this.pool.execute<UserRow[]>('SELECT id,username FROM users WHERE id=?', [principal.userId]))[0][0];
     if (!row) throw invalidSession();
     return row;
   }

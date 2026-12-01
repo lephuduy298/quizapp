@@ -1,37 +1,39 @@
-CREATE TABLE users (
-    id UUID PRIMARY KEY,
-    username TEXT NOT NULL UNIQUE,
-    display_name TEXT NOT NULL,
-    password_hash TEXT NOT NULL,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+CREATE TABLE IF NOT EXISTS users (
+    id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    username VARCHAR(64) NOT NULL UNIQUE,
+    display_name VARCHAR(256) NOT NULL,
+    password_hash VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
-CREATE TABLE sessions (
-    id UUID PRIMARY KEY,
-    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    access_hash TEXT NOT NULL UNIQUE,
-    access_expires_at TIMESTAMPTZ NOT NULL,
-    refresh_expires_at TIMESTAMPTZ NOT NULL,
-    revoked_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL,
+CREATE TABLE IF NOT EXISTS sessions (
+    id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    user_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    access_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+    access_expires_at DATETIME(3) NOT NULL,
+    refresh_expires_at DATETIME(3) NOT NULL,
+    revoked_at DATETIME(3),
+    created_at DATETIME(3) NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX sessions_user_id_idx (user_id),
+    INDEX sessions_expiry_idx (refresh_expires_at),
     CHECK (access_expires_at <= refresh_expires_at)
-);
-CREATE INDEX sessions_user_id_idx ON sessions(user_id);
-CREATE INDEX sessions_expiry_idx ON sessions(refresh_expires_at);
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
 -- Consumed hashes remain until the session expires to detect refresh replay.
-CREATE TABLE refresh_tokens (
-    token_hash TEXT PRIMARY KEY,
-    session_id UUID NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-    consumed_at TIMESTAMPTZ,
-    created_at TIMESTAMPTZ NOT NULL
-);
-CREATE INDEX refresh_tokens_session_idx ON refresh_tokens(session_id);
+CREATE TABLE IF NOT EXISTS refresh_tokens (
+    token_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    session_id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+    consumed_at DATETIME(3),
+    created_at DATETIME(3) NOT NULL,
+    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE,
+    INDEX refresh_tokens_session_idx (session_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;
 
-CREATE TABLE auth_limits (
-    key TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS auth_limits (
+    limit_key VARCHAR(256) PRIMARY KEY,
     attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-    window_started_at TIMESTAMPTZ NOT NULL,
-    blocked_until TIMESTAMPTZ
-);
-CREATE INDEX auth_limits_window_idx ON auth_limits(window_started_at);
+    window_started_at DATETIME(3) NOT NULL,
+    blocked_until DATETIME(3),
+    INDEX auth_limits_window_idx (window_started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin;

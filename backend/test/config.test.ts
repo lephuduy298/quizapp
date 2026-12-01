@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { inspect } from 'node:util';
 import { readConfig } from '../src/config.js';
 
-const base = { DATABASE_URL: 'postgresql://user:password@localhost:5432/quizai' };
+const base = { DATABASE_URL: 'mysql://user:password@localhost:3306/quizai' };
 describe('deployment configuration', () => {
   it('defaults to a loopback development server', () => {
     expect(readConfig(base)).toMatchObject({ host: '127.0.0.1', port: 3000, production: false, databaseSsl: false });
@@ -27,9 +27,17 @@ describe('deployment configuration', () => {
   it('never exposes database credentials when a malformed URL prevents startup', () => {
     let captured: unknown;
     try {
-      readConfig({ DATABASE_URL: 'postgresql://user:SECRET_SENTINEL@localhost:invalid/quizai' });
+      readConfig({ DATABASE_URL: 'mysql://user:SECRET_SENTINEL@localhost:invalid/quizai' });
     } catch (error) { captured = error; }
     expect(captured).toBeInstanceOf(Error);
     expect(inspect(captured)).not.toContain('SECRET_SENTINEL');
+  });
+
+  it('requires a DNS hostname for MySQL TLS instead of ambiguous IP certificate checks', () => {
+    for (const host of ['127.0.0.1', '192.0.2.10', '[::1]']) {
+      expect(() => readConfig({ DATABASE_URL: `mysql://user:password@${host}:3306/quizai`, DATABASE_SSL: 'true' })).toThrow('DNS');
+    }
+    expect(readConfig({ DATABASE_URL: 'mysql://user:password@db.example.com:3306/quizai', DATABASE_SSL: 'true' }).databaseSsl).toBe(true);
+    expect(readConfig({ DATABASE_URL: 'mysql://user:password@127.0.0.1:3306/quizai' }).databaseSsl).toBe(false);
   });
 });
