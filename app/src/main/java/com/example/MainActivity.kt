@@ -59,7 +59,8 @@ class MainActivity : ComponentActivity() {
             quizRepository = app.container.quizRepository,
             aiRepository = app.container.aiRepository,
             userManager = app.container.userManager,
-            reviewRepository = app.container.reviewRepository
+            reviewRepository = app.container.reviewRepository,
+            authRepository = app.container.authRepository
         )
     }
 
@@ -74,11 +75,22 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MyApplicationTheme {
-                val currentUser by viewModel.currentUser.collectAsState()
-                var currentScreen by rememberSaveable { mutableStateOf("home") }
-                var reviewInitialTab by rememberSaveable { mutableIntStateOf(0) }
+                val principal by viewModel.sessionManager.state.collectAsState()
+                val revision by viewModel.sessionManager.revision.collectAsState()
+                val currentUser = principal?.id
+                val privateStore = remember(revision) { androidx.lifecycle.ViewModelStore() }
+                val privateOwner = remember(privateStore) { object : androidx.lifecycle.ViewModelStoreOwner { override val viewModelStore = privateStore } }
+                DisposableEffect(privateStore) { onDispose { privateStore.clear() } }
                 var pendingWidgetReview by rememberSaveable { mutableStateOf(false) }
                 var handledWidgetRequest by rememberSaveable { mutableIntStateOf(0) }
+                key(revision) {
+                val viewModel: QuizViewModel = if (currentUser == null) this@MainActivity.viewModel else androidx.lifecycle.viewmodel.compose.viewModel(
+                    viewModelStoreOwner = privateOwner, key = "quiz:$revision", factory = QuizViewModel.provideFactory(
+                        (application as QuizApplication).container.quizRepository, (application as QuizApplication).container.aiRepository,
+                        (application as QuizApplication).container.userManager, (application as QuizApplication).container.reviewRepository,
+                        (application as QuizApplication).container.authRepository))
+                var currentScreen by rememberSaveable { mutableStateOf("home") }
+                var reviewInitialTab by rememberSaveable { mutableIntStateOf(0) }
                 LaunchedEffect(widgetRequest, currentUser) {
                     if (widgetRequest > handledWidgetRequest) {
                         pendingWidgetReview = true
@@ -113,6 +125,7 @@ class MainActivity : ComponentActivity() {
                             HomeScreen(
                                 viewModel = viewModel,
                                 onStudy = { currentScreen = "study_hub" },
+                                onImportLegacy = { currentScreen = "legacy_import" },
                                 onStartQuiz = { quizWithQuestions, mode ->
                                     viewModel.startQuizSession(quizWithQuestions, mode)
                                     currentScreen = "play"
@@ -181,9 +194,11 @@ class MainActivity : ComponentActivity() {
                                 onNavigateHome = { currentScreen = "home" }
                             )
                         }
+                        "legacy_import" -> com.example.ui.screens.LegacyDataImportScreen(
+                            (application as QuizApplication).container.legacyImporter, onBack = { currentScreen = "home" })
                         "study_hub" -> {
                             val userKey = LearningRepository.userKey(requireNotNull(currentUser))
-                            val reviewViewModel: ReviewViewModel = viewModel(key = "review:$userKey",
+                            val reviewViewModel: ReviewViewModel = viewModel(viewModelStoreOwner = privateOwner, key = "review:$userKey",
                                 factory = ReviewViewModel.factory((application as QuizApplication).container.reviewRepository, userKey))
                             StudyHubScreen(reviewViewModel, onBack = { currentScreen = "home" },
                                 onPractice = { selectedQuizId = 0L; currentScreen = "adaptive" },
@@ -192,7 +207,7 @@ class MainActivity : ComponentActivity() {
                         }
                         "spaced_review" -> {
                             val userKey = LearningRepository.userKey(requireNotNull(currentUser))
-                            val reviewViewModel: ReviewViewModel = viewModel(key = "review:$userKey",
+                            val reviewViewModel: ReviewViewModel = viewModel(viewModelStoreOwner = privateOwner, key = "review:$userKey",
                                 factory = ReviewViewModel.factory((application as QuizApplication).container.reviewRepository, userKey))
                             key(userKey, reviewInitialTab, handledWidgetRequest) {
                                 SpacedReviewScreen(reviewViewModel, onBack = { currentScreen = "study_hub" }, initialTab = reviewInitialTab,
@@ -204,7 +219,7 @@ class MainActivity : ComponentActivity() {
                         "adaptive" -> {
                             val userKey = LearningRepository.userKey(requireNotNull(currentUser))
                             val adaptiveViewModel: AdaptivePracticeViewModel = viewModel(
-                                key = "adaptive:$userKey",
+                                viewModelStoreOwner = privateOwner, key = "adaptive:$userKey",
                                 factory = AdaptivePracticeViewModel.factory((application as QuizApplication).container.learningRepository, userKey)
                             )
                             AdaptiveLearningScreen(adaptiveViewModel, initialQuizId = selectedQuizId.takeIf { it != 0L },
@@ -218,6 +233,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                }
                 }
             }
         }

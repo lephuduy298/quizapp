@@ -26,22 +26,36 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.local.UserManager
 import com.example.reminder.ReviewDueReminder
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 
 @Composable
 fun ReviewReminderSettings() {
     val context = LocalContext.current
     val manager = remember(context) { UserManager.getInstance(context) }
     val user = manager.getCurrentUser()
+    val lease = remember(user) { runCatching { manager.sessionManager.captureOwner() }.getOrNull() }
+    val scope = rememberCoroutineScope()
     var enabled by remember(user) { mutableStateOf(manager.isReviewReminderEnabled()) }
     var allowed by remember(user) { mutableStateOf(ReviewDueReminder.canNotify(context)) }
+    var requestedGeneration by rememberSaveable { mutableStateOf<Long?>(null) }
     var requestedUser by rememberSaveable { mutableStateOf<String?>(null) }
+    fun applyReminder(value: Boolean) {
+        val captured = lease ?: return
+        scope.launch {
+            try { manager.sessionManager.withOwnerWrite(captured) {
+                manager.setReviewReminderEnabled(value)
+                enabled = value
+                allowed = ReviewDueReminder.canNotify(context)
+            }; ReviewDueReminder.refresh(context) }
+            catch (e: CancellationException) { throw e }
+            catch (_: com.example.security.DataAccessException) { }
+        }
+    }
     val owner = LocalLifecycleOwner.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (requestedUser != null && manager.getCurrentUser() == requestedUser) {
-            manager.setReviewReminderEnabled(granted)
-            enabled = granted
-            allowed = ReviewDueReminder.canNotify(context)
-            ReviewDueReminder.refresh(context)
+        if (requestedUser != null && manager.getCurrentUser() == requestedUser && manager.sessionManager.generation == requestedGeneration) {
+            applyReminder(granted)
             if (!granted) Toast.makeText(context,
                 "Hãy cho phép thông báo để nhận nhắc khi đến lịch ôn.", Toast.LENGTH_LONG).show()
         }
@@ -71,12 +85,10 @@ fun ReviewReminderSettings() {
                         if (checked && Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context,
                                 Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                             requestedUser = user
+                            requestedGeneration = manager.sessionManager.generation
                             launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
-                            manager.setReviewReminderEnabled(checked)
-                            enabled = checked
-                            allowed = ReviewDueReminder.canNotify(context)
-                            ReviewDueReminder.refresh(context)
+                            applyReminder(checked)
                         }
                     })
             }

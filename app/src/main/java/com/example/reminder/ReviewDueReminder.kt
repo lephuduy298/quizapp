@@ -19,7 +19,8 @@ import androidx.room.withTransaction
 import androidx.room.InvalidationTracker
 import com.example.MainActivity
 import com.example.R
-import com.example.data.local.AppDatabase
+import com.example.data.repository.ReviewRepository
+import com.example.QuizApplication
 import com.example.data.local.UserManager
 import com.example.data.repository.LearningRepository
 import com.example.learning.ReviewReminderPlan
@@ -63,25 +64,9 @@ object ReviewDueReminder {
         observerJob?.cancel()
         observedApp = app
         observerJob = scope.launch {
-            val preferences = callbackFlow {
-                val prefs = app.getSharedPreferences("user_auth_prefs", Context.MODE_PRIVATE)
-                val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-                    if (key == "current_user" || key?.startsWith("review_due_enabled_") == true) trySend(Unit)
-                }
-                prefs.registerOnSharedPreferenceChangeListener(listener)
-                trySend(Unit)
-                awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-            }
-            val db = AppDatabase.getDatabase(app)
-            val changes = callbackFlow {
-                val observer = object : InvalidationTracker.Observer("questions", "review_progress") {
-                    override fun onInvalidated(tables: Set<String>) { trySend(Unit) }
-                }
-                db.invalidationTracker.addObserver(observer)
-                // Register before the initial reconciliation so early writes are not missed.
-                trySend(Unit)
-                awaitClose { db.invalidationTracker.removeObserver(observer) }
-            }
+                val preferences = (app as QuizApplication).container.userManager.settingsChanges()
+            val container = (app as QuizApplication).container
+            val changes = merge(container.reviewRepository.questions.map { Unit }, container.reviewRepository.progress().map { Unit }, container.sessionManager.revision.map { Unit })
             merge(preferences, changes).debounce(200).collect { refresh(app).join() }
         }
     }
@@ -89,7 +74,7 @@ object ReviewDueReminder {
     fun refresh(context: Context): Job = scope.launch {
         mutex.withLock {
             try {
-                ReviewReminderController(context.applicationContext, AppDatabase.getDatabase(context),
+                ReviewReminderController(context.applicationContext, (context.applicationContext as QuizApplication).container.reviewRepository,
                     UserManager.getInstance(context)).refresh()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { Log.e("ReviewDueReminder", "Unable to refresh review reminder", e) }
@@ -98,7 +83,7 @@ object ReviewDueReminder {
 }
 
 /** Re-read current state at delivery, rather than trusting a stale alarm payload. */
-class ReviewReminderController(private val context: Context, private val db: AppDatabase,
+class ReviewReminderController(private val context: Context, private val repository: ReviewRepository,
     private val userManager: UserManager, private val clock: () -> Long = { System.currentTimeMillis() }) {
     private val alarms = context.getSystemService(AlarmManager::class.java)
     private val notifications = context.getSystemService(NotificationManager::class.java)
@@ -115,14 +100,14 @@ class ReviewReminderController(private val context: Context, private val db: App
             notifications.cancel(ReviewDueReminder.NOTIFICATION_ID)
             return
         }
+        val lease = userManager.sessionManager.captureOwner()
         val now = clock()
-        val plan = db.withTransaction {
-            ReviewReminderPlan.create(db.learningDao().questions(), db.reviewDao().allProgress(user), now)
-        }
+        val plan = repository.reminderPlan(now)
         // Do not publish an old account's snapshot after logout/switch during the Room read.
         if (userManager.getCurrentUser()?.let(LearningRepository::userKey) != user ||
             !userManager.isReviewReminderEnabled()) return
 
+        userManager.sessionManager.withOwnerWrite(lease) {
         val ledgerKey = "notified:$user"
         val seen = prefs.getStringSet(ledgerKey, emptySet()).orEmpty().intersect(plan.activeKeys)
         var notified = seen
@@ -160,6 +145,7 @@ class ReviewReminderController(private val context: Context, private val db: App
         prefs.edit().putStringSet(ledgerKey, notified).commit()
         alarms.cancel(pendingAlarm())
         plan.nextAlarmAt?.let { alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, it, pendingAlarm()) }
+        }
     }
 }
 

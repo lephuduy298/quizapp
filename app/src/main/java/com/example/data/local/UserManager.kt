@@ -6,10 +6,14 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.Date
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.Flow
 
 class UserManager private constructor(context: Context) {
 
-    private val prefs: SharedPreferences = context.getSharedPreferences("user_auth_prefs", Context.MODE_PRIVATE)
+    internal val prefs: SharedPreferences = context.getSharedPreferences("account_settings_v1", Context.MODE_PRIVATE)
+    internal val legacyPrefs: SharedPreferences = context.getSharedPreferences("user_auth_prefs", Context.MODE_PRIVATE)
 
     companion object {
         private const val KEY_CURRENT_USER = "current_user"
@@ -27,49 +31,18 @@ class UserManager private constructor(context: Context) {
         }
     }
 
-    /**
-     * Registers a new user. Returns true if successful, false if user already exists.
-     */
-    fun register(username: String, password: String): Boolean {
-        val sanitized = username.trim().lowercase()
-        if (sanitized.isEmpty() || password.isEmpty()) return false
-        
-        if (prefs.contains(KEY_USER_PREFIX + sanitized)) {
-            return false // User already exists!
-        }
-        
-        prefs.edit().putString(KEY_USER_PREFIX + sanitized, password).apply()
-        return true
+    val sessionManager = com.example.security.SessionManager()
+
+    fun settingsChanges(): Flow<Unit> = callbackFlow {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> trySend(Unit) }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        trySend(Unit)
+        awaitClose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    /**
-     * Attempts to log in. Returns true if credentials are correct.
-     */
-    fun login(username: String, password: String): Boolean {
-        val sanitized = username.trim().lowercase()
-        if (sanitized.isEmpty() || password.isEmpty()) return false
-
-        val storedPassword = prefs.getString(KEY_USER_PREFIX + sanitized, null)
-        if (storedPassword == password) {
-            prefs.edit().putString(KEY_CURRENT_USER, username).apply()
-            return true
-        }
-        return false
-    }
-
-    /**
-     * Logs the current user out.
-     */
-    fun logout() {
-        prefs.edit().remove(KEY_CURRENT_USER).apply()
-    }
-
-    /**
-     * Gets the currently authenticated user's name.
-     */
-    fun getCurrentUser(): String? {
-        return prefs.getString(KEY_CURRENT_USER, null)
-    }
+    fun getCurrentUser(): String? = sessionManager.state.value?.id
+    fun verifyLegacy(username: String, password: String): Boolean =
+        legacyPrefs.getString(KEY_USER_PREFIX + username.trim().lowercase(Locale.ROOT), null)?.let { it == password } == true
 
     /**
      * Checks if a user is currently logged in.
@@ -82,7 +55,7 @@ class UserManager private constructor(context: Context) {
      * Gets the current streak count for the authenticated user.
      */
     fun getStreakCount(): Int {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return 0
         return prefs.getInt("streak_count_$user", 0)
     }
 
@@ -90,7 +63,7 @@ class UserManager private constructor(context: Context) {
      * Gets the current active streak count. If the streak is broken (more than 1 day of inactivity), returns 0.
      */
     fun getActiveStreakCount(): Int {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return 0
         val lastDate = getLastActiveDate() ?: return 0
         val currentDate = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date())
         if (lastDate == currentDate) {
@@ -117,7 +90,7 @@ class UserManager private constructor(context: Context) {
      * Gets the last active date (yyyy-MM-dd) string.
      */
     fun getLastActiveDate(): String? {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return null
         return prefs.getString("streak_last_date_$user", null)
     }
 
@@ -125,14 +98,14 @@ class UserManager private constructor(context: Context) {
      * Save active dates and freezes management
      */
     fun getActiveDates(): Set<String> {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return emptySet()
         val datesStr = prefs.getString("streak_active_dates_$user", "") ?: ""
         if (datesStr.isEmpty()) return emptySet()
         return datesStr.split(",").toSet()
     }
 
     fun addActiveDate(dateStr: String) {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return
         val currentDates = getActiveDates().toMutableSet()
         if (currentDates.add(dateStr)) {
             prefs.edit().putString("streak_active_dates_$user", currentDates.joinToString(",")).apply()
@@ -140,12 +113,12 @@ class UserManager private constructor(context: Context) {
     }
 
     fun getStreakFreezes(): Int {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return 2
         return prefs.getInt("streak_freezes_$user", 2)
     }
 
     fun setStreakFreezes(count: Int) {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return
         prefs.edit().putInt("streak_freezes_$user", count).apply()
     }
 
@@ -185,7 +158,7 @@ class UserManager private constructor(context: Context) {
      * Returns true if the streak count was updated.
      */
     fun updateStreak(): Boolean {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return false
         val currentDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
         
         // Always record today as active
@@ -246,7 +219,7 @@ class UserManager private constructor(context: Context) {
      * Set reminder enabled or disabled for current user.
      */
     fun setReminderEnabled(enabled: Boolean) {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return
         prefs.edit().putBoolean("reminder_enabled_$user", enabled).apply()
     }
 
@@ -264,7 +237,7 @@ class UserManager private constructor(context: Context) {
     }
 
     fun isReminderEnabled(): Boolean {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return false
         return prefs.getBoolean("reminder_enabled_$user", false)
     }
 
@@ -272,7 +245,7 @@ class UserManager private constructor(context: Context) {
      * Save reminder time for current user.
      */
     fun setReminderTime(hour: Int, minute: Int) {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return
         prefs.edit()
             .putInt("reminder_hour_$user", hour)
             .putInt("reminder_minute_$user", minute)
@@ -283,7 +256,7 @@ class UserManager private constructor(context: Context) {
      * Get reminder hour for current user.
      */
     fun getReminderHour(): Int {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return 20
         return prefs.getInt("reminder_hour_$user", 20) // default 8 PM
     }
 
@@ -291,7 +264,7 @@ class UserManager private constructor(context: Context) {
      * Get reminder minute for current user.
      */
     fun getReminderMinute(): Int {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return 0
         return prefs.getInt("reminder_minute_$user", 0) // default 00
     }
 
@@ -300,7 +273,7 @@ class UserManager private constructor(context: Context) {
      * Days are stored as a comma-separated string of Calendar day-of-week integers.
      */
     fun setReminderDays(days: Set<Int>) {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return
         val daysStr = days.joinToString(",")
         prefs.edit().putString("reminder_days_$user", daysStr).apply()
     }
@@ -310,7 +283,7 @@ class UserManager private constructor(context: Context) {
      * Defaults to all days of the week (1 to 7).
      */
     fun getReminderDays(): Set<Int> {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return setOf(1, 2, 3, 4, 5, 6, 7)
         val daysStr = prefs.getString("reminder_days_$user", "1,2,3,4,5,6,7") ?: "1,2,3,4,5,6,7"
         if (daysStr.isEmpty()) return emptySet()
         return daysStr.split(",").mapNotNull { it.toIntOrNull() }.toSet()
@@ -320,7 +293,7 @@ class UserManager private constructor(context: Context) {
      * Get the last date when the welcome streak popup was shown.
      */
     fun getLastWelcomeShownDate(): String? {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return null
         return prefs.getString("last_shown_welcome_streak_date_$user", null)
     }
 
@@ -328,7 +301,7 @@ class UserManager private constructor(context: Context) {
      * Set the last date when the welcome streak popup was shown.
      */
     fun setLastWelcomeShownDate(dateStr: String) {
-        val user = getCurrentUser() ?: "guest"
+        val user = getCurrentUser() ?: return
         prefs.edit().putString("last_shown_welcome_streak_date_$user", dateStr).apply()
     }
 }

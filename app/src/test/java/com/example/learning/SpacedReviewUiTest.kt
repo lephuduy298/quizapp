@@ -38,14 +38,14 @@ class SpacedReviewUiTest {
         val database = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
             .allowMainThreadQueries().build()
         db = database
-        val repo = ReviewRepository(database)
+        val repo = testReview(database)
         val question = runBlocking {
-            LearningRepository(database).installDemo()
+            testLearning(database).installDemo()
             val q = database.learningDao().questions().first()
-            repo.recordAnswer("student", q.id, 1, 1, "seed")
+            repo.recordAnswer(TestAccounts.id("student"), q.id, 1, 1, "seed")
             q
         }
-        val vm = ReviewViewModel(repo, "student", refreshIntervalMillis = 0)
+        val vm = ReviewViewModel(repo, TestAccounts.id("student"), refreshIntervalMillis = 0)
         store.put("review", vm)
         val restoration = StateRestorationTester(compose)
         restoration.setContent { MyApplicationTheme { SpacedReviewScreen(vm, onBack = {}) } }
@@ -73,7 +73,7 @@ class SpacedReviewUiTest {
             vm.state.value.entries.find { it.question.id == question.id }?.progress?.reviewCount == 2
         }
         compose.onNodeWithText("Đã hoàn thành phiên ôn!").assertExists()
-        val saved = runBlocking { requireNotNull(database.reviewDao().progress("student", question.id)) }
+        val saved = runBlocking { requireNotNull(database.reviewDao().progress(TestAccounts.id("student"), question.id)) }
         assertEquals(1, saved.mistakeCount)
         assertTrue(saved.isFavorite)
         assertTrue(saved.nextReviewAt!! > System.currentTimeMillis())
@@ -87,14 +87,14 @@ class SpacedReviewUiTest {
             .allowMainThreadQueries().build()
         db = database
         val past = System.currentTimeMillis() - 601000
-        val repo = ReviewRepository(database) { past }
+        val repo = testReview(database) { past }
         val questions = runBlocking {
-            LearningRepository(database).installDemo()
+            testLearning(database).installDemo()
             database.learningDao().questions().take(2).also { list ->
-                list.forEach { repo.recordAnswer("student", it.id, 1, 1, "seed:${it.id}") }
+                list.forEach { repo.recordAnswer(TestAccounts.id("student"), it.id, 1, 1, "seed:${it.id}") }
             }
         }
-        val vm = ReviewViewModel(repo, "student", refreshIntervalMillis = 0)
+        val vm = ReviewViewModel(repo, TestAccounts.id("student"), refreshIntervalMillis = 0)
         store.put("review", vm)
         compose.setContent { MyApplicationTheme { SpacedReviewScreen(vm, onBack = {}) } }
         compose.waitUntil(15000) { compose.waitForIdle(); vm.state.value.loaded }

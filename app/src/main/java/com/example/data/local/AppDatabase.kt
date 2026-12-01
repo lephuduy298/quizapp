@@ -11,12 +11,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 @Database(
     entities = [FolderEntity::class, QuizEntity::class, QuestionEntity::class, QuizSessionEntity::class,
         SkillEntity::class, LearningSessionEntity::class, QuestionAttemptEntity::class,
-        ReviewProgressEntity::class, ReviewEventEntity::class],
-    version = 4,
-    exportSchema = false
+        ReviewProgressEntity::class, ReviewEventEntity::class, LegacyAccountLinkEntity::class, LegacyImportMapEntity::class],
+    version = 5,
+    exportSchema = true
 )
 @TypeConverters(RoomConverters::class)
 abstract class AppDatabase : RoomDatabase() {
+    abstract fun legacyDao(): LegacyImportDao
     abstract fun reviewDao(): ReviewDao
     abstract fun learningDao(): LearningDao
     abstract fun folderDao(): FolderDao
@@ -24,6 +25,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun quizSessionDao(): QuizSessionDao
 
     companion object {
+        val MIGRATION_4_5 = OwnershipMigration
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS review_progress (userKey TEXT NOT NULL, questionId INTEGER NOT NULL, contentVersion INTEGER NOT NULL, stage INTEGER NOT NULL, nextReviewAt INTEGER, lastReviewedAt INTEGER, reviewCount INTEGER NOT NULL, mistakeCount INTEGER NOT NULL, lastWrongAt INTEGER, lastSelectedOption INTEGER, note TEXT NOT NULL, isFavorite INTEGER NOT NULL, PRIMARY KEY(userKey, questionId), FOREIGN KEY(questionId) REFERENCES questions(id) ON DELETE CASCADE)")
@@ -60,7 +62,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "quiz_ai_studio_database"
                 )
-                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
                 INSTANCE = instance
                 instance

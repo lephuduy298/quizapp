@@ -31,12 +31,12 @@ class StudyWidgetNavigationTest {
 
     @Test fun widgetRequestSurvivesLoginAndAnotherTapAfterActivityRecreation() {
         val manager = app.container.userManager
-        manager.register("widgetnav", "testpassword")
-        manager.logout()
+
+        testSignOut(manager)
         ActivityScenario.launch<MainActivity>(intent()).use { scenario ->
             compose.onNodeWithTag("username_input").performTextInput("widgetnav")
             compose.onNodeWithTag("password_input").performTextInput("testpassword")
-            compose.onNodeWithTag("auth_submit_button").performScrollTo().performClick()
+            testSignIn(manager, "widgetnav")
             waitForReview()
             scenario.recreate()
             waitForReview()
@@ -52,13 +52,13 @@ class StudyWidgetNavigationTest {
 
     @Test fun reviewNotificationWaitsForLoginAndOpensTheDueReviewScreen() {
         val manager = app.container.userManager
-        manager.register("reviewnotice", "testpassword")
-        manager.logout()
+
+        testSignOut(manager)
         ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java)
             .setAction(MainActivity.ACTION_REVIEW_REMINDER)).use {
             compose.onNodeWithTag("username_input").performTextInput("reviewnotice")
             compose.onNodeWithTag("password_input").performTextInput("testpassword")
-            compose.onNodeWithTag("auth_submit_button").performScrollTo().performClick()
+            testSignIn(manager, "reviewnotice")
             waitForReview()
             compose.onNodeWithText("Đến hạn", substring = false).assertIsSelected()
         }
@@ -66,8 +66,8 @@ class StudyWidgetNavigationTest {
 
     @Test fun reviewNotificationOpensColdAndResetsTheTabWhenAlreadyRunning() {
         val manager = app.container.userManager
-        manager.register("reviewwarm", "testpassword")
-        manager.login("reviewwarm", "testpassword")
+
+        testSignIn(manager, "reviewwarm")
         val request = Intent(app, MainActivity::class.java).setAction(MainActivity.ACTION_REVIEW_REMINDER)
         ActivityScenario.launch<MainActivity>(request).use { scenario ->
             waitForReview()
@@ -85,15 +85,15 @@ class StudyWidgetNavigationTest {
 
     @Test fun coldLaunchOpensReviewForAnAuthenticatedUser() {
         val manager = app.container.userManager
-        manager.register("widgetcold", "testpassword")
-        manager.login("widgetcold", "testpassword")
+
+        testSignIn(manager, "widgetcold")
         ActivityScenario.launch<MainActivity>(intent()).use { waitForReview() }
     }
 
     @Test fun studyHubOpensEachDestinationAndWidgetReturnsToDueTab() {
         val manager = app.container.userManager
-        manager.register("studyhub", "testpassword")
-        manager.login("studyhub", "testpassword")
+
+        testSignIn(manager, "studyhub")
         val scenario = ActivityScenario.launch<MainActivity>(Intent(app, MainActivity::class.java))
         compose.onNodeWithTag("study_hub_entry").performScrollTo().performClick()
         compose.onNodeWithTag("study_hub").assertExists()

@@ -15,24 +15,24 @@ data class QuizWithQuestions(
 
 @Dao
 interface QuizDao {
-    @Query("SELECT * FROM quizzes ORDER BY createdAt DESC")
-    fun getAllQuizzesFlow(): Flow<List<QuizEntity>>
+    @Query("SELECT * FROM quizzes WHERE ownerId=:ownerId ORDER BY createdAt DESC")
+    fun getAllQuizzesFlow(ownerId: String): Flow<List<QuizEntity>>
 
-    @Query("SELECT * FROM quizzes WHERE id = :quizId LIMIT 1")
-    suspend fun getQuizById(quizId: Long): QuizEntity?
-
-    @Transaction
-    @Query("SELECT * FROM quizzes WHERE id = :quizId LIMIT 1")
-    suspend fun getQuizWithQuestionsById(quizId: Long): QuizWithQuestions?
+    @Query("SELECT * FROM quizzes WHERE id = :quizId AND ownerId=:ownerId LIMIT 1")
+    suspend fun getQuizById(quizId: Long, ownerId: String): QuizEntity?
 
     @Transaction
-    @Query("SELECT * FROM quizzes ORDER BY createdAt DESC")
-    fun getAllQuizzesWithQuestionsFlow(): Flow<List<QuizWithQuestions>>
+    @Query("SELECT * FROM quizzes WHERE id = :quizId AND ownerId=:ownerId LIMIT 1")
+    suspend fun getQuizWithQuestionsById(quizId: Long, ownerId: String): QuizWithQuestions?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Transaction
+    @Query("SELECT * FROM quizzes WHERE ownerId=:ownerId ORDER BY createdAt DESC")
+    fun getAllQuizzesWithQuestionsFlow(ownerId: String): Flow<List<QuizWithQuestions>>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertQuiz(quiz: QuizEntity): Long
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertQuestions(questions: List<QuestionEntity>)
 
     @Transaction
@@ -58,34 +58,39 @@ interface QuizDao {
     @Delete
     suspend fun deleteQuiz(quiz: QuizEntity)
 
-    @Query("DELETE FROM quizzes WHERE id = :quizId")
-    suspend fun deleteQuizById(quizId: Long)
+    @Query("DELETE FROM quizzes WHERE id = :quizId AND ownerId=:ownerId")
+    suspend fun deleteQuizById(quizId: Long, ownerId: String)
 }
 
 @Dao
 interface QuizSessionDao {
-    @Query("SELECT * FROM quiz_sessions ORDER BY endTime DESC")
-    fun getAllSessionsFlow(): Flow<List<QuizSessionEntity>>
+    @Query("SELECT * FROM quiz_sessions WHERE ownerId=:ownerId ORDER BY endTime DESC")
+    fun getAllSessionsFlow(ownerId: String): Flow<List<QuizSessionEntity>>
 
-    @Query("SELECT * FROM quiz_sessions WHERE quizId = :quizId ORDER BY endTime DESC")
-    fun getSessionsForQuizFlow(quizId: Long): Flow<List<QuizSessionEntity>>
+    @Query("SELECT * FROM quiz_sessions WHERE quizId = :quizId AND ownerId=:ownerId ORDER BY endTime DESC")
+    fun getSessionsForQuizFlow(quizId: Long, ownerId: String): Flow<List<QuizSessionEntity>>
 
-    @Query("SELECT * FROM quiz_sessions WHERE id = :sessionId LIMIT 1")
-    suspend fun getSessionById(sessionId: Long): QuizSessionEntity?
+    @Query("SELECT * FROM quiz_sessions WHERE id = :sessionId AND ownerId=:ownerId LIMIT 1")
+    suspend fun getSessionById(sessionId: Long, ownerId: String): QuizSessionEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertSession(session: QuizSessionEntity): Long
 
-    @Query("DELETE FROM quiz_sessions WHERE id = :sessionId")
-    suspend fun deleteSessionById(sessionId: Long)
+    @Query("DELETE FROM quiz_sessions WHERE id = :sessionId AND ownerId=:ownerId")
+    suspend fun deleteSessionById(sessionId: Long, ownerId: String)
 }
 
 @Dao
 interface FolderDao {
-    @Query("SELECT * FROM folders ORDER BY name ASC")
-    fun getAllFoldersFlow(): Flow<List<FolderEntity>>
+    @Query("SELECT * FROM folders WHERE id=:id AND ownerId=:ownerId")
+    suspend fun get(id: Long, ownerId: String): FolderEntity?
+    @Query("UPDATE quizzes SET folderId=NULL WHERE folderId=:id AND ownerId=:ownerId")
+    suspend fun unassign(id: Long, ownerId: String)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Query("SELECT * FROM folders WHERE ownerId=:ownerId ORDER BY name ASC")
+    fun getAllFoldersFlow(ownerId: String): Flow<List<FolderEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertFolder(folder: FolderEntity): Long
 
     @Update
@@ -94,6 +99,6 @@ interface FolderDao {
     @Delete
     suspend fun deleteFolder(folder: FolderEntity)
 
-    @Query("DELETE FROM folders WHERE id = :folderId")
-    suspend fun deleteFolderById(folderId: Long)
+    @Query("DELETE FROM folders WHERE id = :folderId AND ownerId=:ownerId")
+    suspend fun deleteFolderById(folderId: Long, ownerId: String)
 }

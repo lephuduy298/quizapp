@@ -10,11 +10,12 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 
-@Entity(tableName = "folders")
+@Entity(tableName = "folders", indices = [Index(value = ["id", "ownerId"], unique = true), Index("ownerId")])
 data class FolderEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val ownerId: String = LegacyOwners.SHARED
 )
 
 @Entity(
@@ -22,12 +23,12 @@ data class FolderEntity(
     foreignKeys = [
         ForeignKey(
             entity = FolderEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["folderId"],
-            onDelete = ForeignKey.SET_NULL
+            parentColumns = ["id", "ownerId"],
+            childColumns = ["folderId", "ownerId"],
+            onDelete = ForeignKey.NO_ACTION
         )
     ],
-    indices = [Index(value = ["folderId"])]
+    indices = [Index(value = ["folderId", "ownerId"]), Index(value = ["id", "ownerId"], unique = true), Index("ownerId")]
 )
 data class QuizEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -35,7 +36,8 @@ data class QuizEntity(
     val topic: String,
     val durationMinutes: Int,
     val folderId: Long? = null,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val ownerId: String = LegacyOwners.SHARED
 )
 
 @Entity(
@@ -66,12 +68,12 @@ data class QuestionEntity(
     foreignKeys = [
         ForeignKey(
             entity = QuizEntity::class,
-            parentColumns = ["id"],
-            childColumns = ["quizId"],
+            parentColumns = ["id", "ownerId"],
+            childColumns = ["quizId", "ownerId"],
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index(value = ["quizId"])]
+    indices = [Index(value = ["quizId", "ownerId"]), Index("ownerId")]
 )
 data class QuizSessionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -81,7 +83,8 @@ data class QuizSessionEntity(
     val score: Double, // Percentage scored (e.g. 85.0)
     val correctAnswersCount: Int,
     val totalQuestionsCount: Int,
-    val answersMap: Map<Long, Int> // Maps Question Id -> Selected Answer Index (Needs TypeConverter)
+    val answersMap: Map<Long, Int>,
+    val ownerId: String = LegacyOwners.SHARED
 )
 
 // --- ROOM TYPE CONVERTERS ---

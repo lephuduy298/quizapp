@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-11-30-security-design.md` — đọc cùng kế hoạch này.
 
-**Trạng thái:** Người dùng đã yêu cầu triển khai Task 1 ngày 30/11/2026. Task 1 đã triển khai và kiểm chứng; Task 2–8 chưa thực hiện. Chi tiết tại `docs/security/step-1-progress.md`. Chưa deploy hoặc chuyển dữ liệu ứng dụng thật.
+**Trạng thái:** Task 1 đã triển khai và kiểm chứng; ngày 01/12/2026 đã triển khai xác thực Android cần thiết của Task 2 và tách dữ liệu Task 3. Chi tiết tại `docs/security/step-1-progress.md` và `docs/security/account-isolation-progress.md`. Task 4–8 chưa thực hiện. Chưa deploy hoặc chuyển dữ liệu ứng dụng thật; kiểm chứng thiết bị thật của Task 2–3 còn chờ thiết bị.
 
 ## Global Constraints
 
@@ -70,9 +70,11 @@
 
 **Phụ thuộc:** Task 2. **Đầu ra:** A/B có dữ liệu riêng trong mọi tính năng.
 
+**Kế hoạch chi tiết:** `docs/superpowers/plans/2026-12-01-account-isolation.md`, thiết kế `docs/superpowers/specs/2026-12-01-account-isolation-design.md`. Mới lập kế hoạch, chưa triển khai bước 3.
+
 **Files:** sửa Entities/Dao/LearningEntities/ReviewEntities/AppDatabase (schema v5, exportSchema), QuizRepository/LearningRepository/ReviewRepository, QuizViewModel/ReviewViewModel/AdaptivePracticeViewModel; thêm LegacyDataMigrator; cập nhật fixture/demo/test migration và tests mới `OwnershipTest.kt`, `LegacyAccountLinkTest.kt`.
 
-**Interfaces:** mỗi repository nhận SessionManager qua constructor; thao tác dữ liệu lấy owner từ phiên, không nhận owner từ UI. DAO nhận owner rõ trong query. `LegacyDataMigrator.link(localUsername,localPassword,backendUserId)` chỉ chạy sau kiểm tra legacy credential và principal backend trùng đích; trả kết quả cần xác nhận import cho dữ liệu không có chủ.
+**Interfaces:** mỗi repository nhận SessionManager qua constructor; thao tác dữ liệu lấy owner từ phiên, không nhận owner từ UI. DAO nhận owner rõ trong query. LegacyDataMigrator dùng `preview(localUsername,localPassword)` và `confirmImport(previewId)` theo kế hoạch chi tiết; owner đích lấy từ lease hiện tại, không nhận backendUserId tùy ý từ UI.
 
 - [ ] Viết ma trận A/B cho list/get/update/delete folder, quiz, question, history; move vào folder của B; skill/classify, flashcard, note/favorite, start/resume/answer learning session và thống kê; gọi thẳng repository với ID của B cũng bị từ chối.
 - [ ] Viết migration test 2/3/4→5: giữ tiến độ userKey, cách ly shared data, không gán theo username trùng; import có xác nhận, chạy lại không nhân đôi; thất bại không xóa mật khẩu local; không gửi credential legacy lên backend.

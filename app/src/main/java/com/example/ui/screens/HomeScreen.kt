@@ -107,12 +107,13 @@ fun HomeScreen(
     onEditQuiz: (QuizWithQuestions) -> Unit,
     onViewSession: (QuizWithQuestions, Long) -> Unit,
     onNavigateToCamera: (Long?) -> Unit,
-    onStudy: () -> Unit = {}
+    onStudy: () -> Unit = {},
+    onImportLegacy: () -> Unit = {}
 ) {
     val quizzes by viewModel.quizzes.collectAsState(initial = emptyList())
     val sessions by viewModel.sessions.collectAsState(initial = emptyList())
     val folders by viewModel.folders.collectAsState(initial = emptyList())
-    val currentUser by viewModel.currentUser.collectAsState()
+    val currentUser by viewModel.displayName.collectAsState()
     val generationState by viewModel.generationState.collectAsState()
     
     val streakCount by viewModel.streakCount.collectAsState()
@@ -249,6 +250,9 @@ fun HomeScreen(
                         )
                     }
 
+                    IconButton(onClick = onImportLegacy) {
+                        Icon(Icons.Default.FileDownload, contentDescription = "Nhập dữ liệu tài khoản cũ", tint = DarkPurple)
+                    }
                     IconButton(
                         onClick = { viewModel.logout() },
                         modifier = Modifier

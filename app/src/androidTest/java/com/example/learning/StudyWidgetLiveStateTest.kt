@@ -15,6 +15,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.QuestionEntity
 import com.example.data.local.QuizEntity
 import com.example.data.local.ReviewProgressEntity
+import com.example.security.AccountPrincipal
 import com.example.widget.FocusStudyWidget
 import com.example.widget.StudyProgressWidget
 import kotlinx.coroutines.*
@@ -43,9 +44,10 @@ class StudyWidgetLiveStateTest {
         val app = ApplicationProvider.getApplicationContext<QuizApplication>()
         val manager = app.container.userManager
         val user = "widgetlive_" + UUID.randomUUID().toString().take(8)
+        val owner = UUID.randomUUID().toString()
         val database = AppDatabase.getDatabase(app)
         var quizId: Long? = null
-        manager.logout()
+        manager.sessionManager.signOut()
         val views = Channel<RemoteViews>(Channel.UNLIMITED)
         val job = launch(Dispatchers.Default) {
             widget.runComposition(app, sizes = listOf(DpSize(280.dp, 140.dp)))
@@ -64,21 +66,21 @@ class StudyWidgetLiveStateTest {
         }
         try {
             awaitText("Đăng nhập để xem tiến độ")
-            assertTrue(manager.register(user, "testpassword"))
-            assertTrue(manager.login(user, "testpassword"))
+            // Test fixture represents an identity already verified by the backend.
+            manager.sessionManager.signIn(AccountPrincipal(owner, user))
             manager.updateStreak()
             val signedIn = awaitText(user)
             assertTrue(if (focus) "1 ngày liên tiếp" in signedIn else "1" in signedIn && "ngày liên tiếp" in signedIn)
             assertTrue("Ôn ngay" in signedIn)
-            quizId = database.quizDao().insertQuiz(QuizEntity(title = "Widget integration test", topic = "Test", durationMinutes = 1))
+            quizId = database.quizDao().insertQuiz(QuizEntity(ownerId = owner, title = "Widget integration test", topic = "Test", durationMinutes = 1))
             val question = QuestionEntity(quizId = requireNotNull(quizId), text = "Test question",
                 options = listOf("A", "B"), correctOptionIndex = 0)
             val questionId = database.quizDao().insertQuestion(question)
-            database.reviewDao().save(ReviewProgressEntity(user, questionId, 1, nextReviewAt = 1))
+            database.reviewDao().save(ReviewProgressEntity(owner, questionId, 1, nextReviewAt = 1))
             awaitText(if (focus) "câu đến hạn" else "1 câu đến hạn")
-            assertTrue(app.container.reviewRepository.rate(user, questionId, 1, ReviewRating.GOOD, "widget-test"))
+            assertTrue(app.container.reviewRepository.rate(questionId, 1, ReviewRating.GOOD, "widget-test"))
             awaitText(if (focus) "0" else "0 câu đến hạn")
-            manager.logout()
+            manager.sessionManager.signOut()
             val signedOut = awaitText("Đăng nhập để xem tiến độ")
             assertFalse(user in signedOut)
             assertFalse(signedOut.any { it.contains("ngày liên tiếp") })
@@ -86,8 +88,8 @@ class StudyWidgetLiveStateTest {
         } finally {
             job.cancelAndJoin()
             views.close()
-            manager.logout()
-            quizId?.let { database.quizDao().deleteQuizById(it) }
+            manager.sessionManager.signOut()
+            quizId?.let { database.quizDao().deleteQuizById(it, owner) }
         }
     }
 }

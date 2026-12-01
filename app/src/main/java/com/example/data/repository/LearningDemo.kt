@@ -5,10 +5,10 @@ import kotlinx.coroutines.flow.first
 
 object LearningDemo {
     private const val TITLE = "Android • Luyện tập thích ứng (demo)"
-    suspend fun install(db: AppDatabase) {
-        if (db.quizDao().getAllQuizzesFlow().first().any { it.title == TITLE }) return
+    suspend fun install(db: AppDatabase, ownerId: String) {
+        if (db.quizDao().getAllQuizzesFlow(ownerId).first().any { it.title == TITLE }) return
         val dao = db.learningDao()
-        val quizId = db.quizDao().insertQuiz(QuizEntity(title = TITLE, topic = "Android", durationMinutes = 20))
+        val quizId = db.quizDao().insertQuiz(QuizEntity(title = TITLE, topic = "Android", durationMinutes = 20, ownerId = ownerId))
         val groups = listOf(
             "Vòng đời Activity" to listOf(
                 item("Hàm nào thường khởi tạo giao diện của Activity?", "onCreate()", "onDestroy()", "onStop()", 1),
@@ -36,8 +36,8 @@ object LearningDemo {
             )
         )
         for ((name, items) in groups) {
-            dao.insertSkill(SkillEntity(subject = "Android", name = name))
-            val skill = requireNotNull(dao.findSkill("Android", name))
+            dao.insertSkill(SkillEntity(subject = "Android", name = name, ownerId = ownerId))
+            val skill = requireNotNull(dao.findSkill(ownerId, "Android", name))
             db.quizDao().insertQuestions(items.map { (text, options, level) ->
                 QuestionEntity(quizId = quizId, text = text, options = options, correctOptionIndex = 0,
                     skillId = skill.id, difficulty = level)

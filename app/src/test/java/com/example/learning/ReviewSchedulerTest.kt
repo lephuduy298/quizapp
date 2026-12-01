@@ -5,7 +5,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReviewSchedulerTest {
-    private val initial = ReviewProgressEntity("student", 1, 1)
+    private val initial = ReviewProgressEntity(TestAccounts.id("student"), 1, 1)
     @Test fun successfulReviewsExpandAndCapTheInterval() {
         var p = initial
         listOf(1, 3, 7, 14, 30, 30).forEachIndexed { index, days ->

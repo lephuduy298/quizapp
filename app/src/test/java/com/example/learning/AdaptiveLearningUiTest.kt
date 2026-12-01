@@ -36,7 +36,7 @@ class AdaptiveLearningUiTest {
         val database = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
             .allowMainThreadQueries().build()
         db = database
-        val repository = LearningRepository(database)
+        val repository = testLearning(database)
         runBlocking { repository.installDemo() }
         val vm = AdaptivePracticeViewModel(repository, "ui-student")
         store.put("adaptive", vm)

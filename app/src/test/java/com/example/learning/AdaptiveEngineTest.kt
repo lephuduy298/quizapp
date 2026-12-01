@@ -9,7 +9,7 @@ class AdaptiveEngineTest {
     private fun question(id: Long, skill: Long = 1, level: Int = 2, version: Int = 1) =
         QuestionEntity(id, 1, "Question $id", listOf("Yes", "No"), 0, skill, level, version)
     private fun attempt(id: Long, correct: Boolean, skill: Long = 1, level: Int = 2, confidence: Int = 2, version: Int = 1, skipped: Boolean = false) =
-        QuestionAttemptEntity(id = id, sessionId = 1, userKey = "student", questionId = id, contentVersion = version,
+        QuestionAttemptEntity(id = id, sessionId = 1, ownerId = TestAccounts.id("student"), questionId = id, contentVersion = version,
             skillId = skill, difficulty = level, correct = correct, confidence = confidence, skipped = skipped, answeredAt = id)
 
     @Test fun repeatingOneQuestionCannotMasterSkill() {

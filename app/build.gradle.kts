@@ -12,6 +12,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    buildConfigField("String", "BACKEND_BASE_URL", "\"${providers.gradleProperty("backendBaseUrl").getOrElse("https://api.example.invalid/")}\"")
     applicationId = "com.aistudio.quizai.xkmpvq"
     minSdk = 24
     targetSdk = 36
@@ -45,6 +46,7 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      buildConfigField("String", "BACKEND_BASE_URL", "\"${providers.gradleProperty("backendBaseUrl").getOrElse("http://10.0.2.2:3000/")}\"")
       signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
@@ -58,6 +60,8 @@ android {
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
 }
+
+ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files
 // to match the convention used in Web projects.

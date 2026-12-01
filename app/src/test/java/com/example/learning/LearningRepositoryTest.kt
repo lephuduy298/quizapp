@@ -20,11 +20,11 @@ import org.robolectric.annotation.Config
 class LearningRepositoryTest {
     private lateinit var db: AppDatabase
     private lateinit var repo: LearningRepository
-    private val user = "student"
+    private val user = TestAccounts.id("student")
     @Before fun setup() {
         db = Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(), AppDatabase::class.java)
             .allowMainThreadQueries().build()
-        repo = LearningRepository(db)
+        repo = testLearning(db)
     }
     @After fun close() { db.close() }
 
@@ -34,10 +34,10 @@ class LearningRepositoryTest {
         val s = requireNotNull(db.learningDao().session(id, user))
         repo.answer(user, id, s.currentQuestionId, s.currentVersion, 0, 3, 5000)
         repo.answer(user, id, s.currentQuestionId, s.currentVersion, 1, 1, 10)
-        repo.answer("other", id, s.currentQuestionId, s.currentVersion, 1, 1, 10)
+        repo.answer(TestAccounts.id("other"), id, s.currentQuestionId, s.currentVersion, 1, 1, 10)
         assertEquals(1, db.learningDao().attempts(user).size)
         assertTrue(db.learningDao().attempts(user).single().correct)
-        assertTrue(db.learningDao().attempts("other").isEmpty())
+        assertTrue(db.learningDao().attempts(TestAccounts.id("other")).isEmpty())
     }
 
     @Test fun skipDoesNotCountAsWrongAndStaleClickDoesNotSkipNextQuestion() = runTest {
@@ -105,14 +105,14 @@ class LearningRepositoryTest {
         db.close()
         context.deleteDatabase(name)
         db = Room.databaseBuilder(context, AppDatabase::class.java, name).allowMainThreadQueries().build()
-        repo = LearningRepository(db)
+        repo = testLearning(db)
         repo.installDemo()
         val id = repo.start(user, 5, null, null, null)
         val s = requireNotNull(db.learningDao().session(id, user))
         repo.answer(user, id, s.currentQuestionId, s.currentVersion, 0, 3, 5000)
         db.close()
         db = Room.databaseBuilder(context, AppDatabase::class.java, name).allowMainThreadQueries().build()
-        repo = LearningRepository(db)
+        repo = testLearning(db)
         val restored = requireNotNull(db.learningDao().unfinished(user))
         assertEquals(s.currentQuestionId, restored.currentQuestionId)
         assertTrue(restored.answered)

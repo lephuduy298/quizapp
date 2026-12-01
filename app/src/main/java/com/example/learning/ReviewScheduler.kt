@@ -28,7 +28,7 @@ object ReviewScheduler {
 
     fun current(progress: ReviewProgressEntity, version: Int, now: Long): ReviewProgressEntity =
         if (progress.contentVersion == version) progress else ReviewProgressEntity(
-            userKey = progress.userKey, questionId = progress.questionId, contentVersion = version,
+            ownerId = progress.ownerId, questionId = progress.questionId, contentVersion = version,
             nextReviewAt = if (progress.nextReviewAt != null) now else null,
             note = progress.note, isFavorite = progress.isFavorite)
 }

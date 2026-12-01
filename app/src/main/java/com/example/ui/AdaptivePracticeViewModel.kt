@@ -10,6 +10,7 @@ import com.example.learning.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import com.example.security.*
 
 data class LearningBank(val skills: List<SkillEntity> = emptyList(), val questions: List<QuestionEntity> = emptyList(),
     val quizzes: List<QuizEntity> = emptyList(), val folders: List<FolderEntity> = emptyList())
@@ -18,12 +19,14 @@ data class LearningUiState(val loaded: Boolean = false, val bank: LearningBank =
     val mastery: List<SkillMastery> = emptyList())
 
 class AdaptivePracticeViewModel(private val repository: LearningRepository, private val user: String) : ViewModel() {
+    private val lease = repository.sessionManager.captureOwner()
     val busy = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
     private val bank = combine(repository.skills, repository.questions, repository.quizzes, repository.folders) { s, q, z, f ->
         LearningBank(s, q, z, f)
     }
-    val state = combine(bank, repository.attempts(user), repository.latestSession(user)) { b, attempts, session ->
+    val state = combine(bank, repository.attempts(), repository.latestSession()) { b, attempts, session ->
+        if (!repository.sessionManager.isCurrent(lease)) return@combine LearningUiState()
         LearningUiState(true, b, attempts, session, MasteryCalculator.calculate(b.skills, b.questions, attempts))
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LearningUiState())
 
@@ -46,7 +49,7 @@ class AdaptivePracticeViewModel(private val repository: LearningRepository, priv
             resumedAt?.let { accumulated += (SystemClock.elapsedRealtime() - it).coerceAtLeast(0) }
             resumedAt = null
             val elapsed = accumulated
-            viewModelScope.launch { repository.saveElapsed(user, session.id, questionId, session.currentVersion, elapsed) }
+            viewModelScope.launch { repository.saveElapsed(session.id, questionId, session.currentVersion, elapsed, lease = lease) }
         }
     }
 
@@ -63,20 +66,20 @@ class AdaptivePracticeViewModel(private val repository: LearningRepository, priv
     }
 
     fun start(count: Int, quizId: Long?, folderId: Long?, skillId: Long?) = act {
-        repository.start(user, count, quizId, folderId, skillId)
+        repository.start(count, quizId, folderId, skillId, lease = lease)
     }
     fun classify(ids: List<Long>, subject: String, name: String, difficulty: Int, onSaved: () -> Unit = {}) = act {
-        repository.classify(ids, subject, name, difficulty)
+        repository.classify(ids, subject, name, difficulty, lease = lease)
         onSaved()
     }
     fun answer(option: Int, confidence: Int) {
         val session = state.value.session ?: return
         val elapsed = accumulated + (resumedAt?.let { SystemClock.elapsedRealtime() - it } ?: 0)
-        act { repository.answer(user, session.id, session.currentQuestionId, session.currentVersion, option, confidence, elapsed) }
+        act { repository.answer(session.id, session.currentQuestionId, session.currentVersion, option, confidence, elapsed, lease = lease) }
     }
-    fun next(skip: Boolean = false) { val session = state.value.session ?: return; act { repository.next(user, session.id, session.currentQuestionId, session.currentVersion, skip) } }
-    fun finish() { val session = state.value.session ?: return; act { repository.finish(user, session.id) } }
-    fun demo(onSaved: () -> Unit = {}) = act { repository.installDemo(); onSaved() }
+    fun next(skip: Boolean = false) { val session = state.value.session ?: return; act { repository.next(session.id, session.currentQuestionId, session.currentVersion, skip, lease = lease) } }
+    fun finish() { val session = state.value.session ?: return; act { repository.finish(session.id, lease = lease) } }
+    fun demo(onSaved: () -> Unit = {}) = act { repository.installDemo(lease = lease); onSaved() }
 
     companion object {
         fun factory(repository: LearningRepository, user: String) = object : ViewModelProvider.Factory {

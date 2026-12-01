@@ -35,18 +35,18 @@ class FlashcardSwipeTest {
     private lateinit var db: AppDatabase
     private lateinit var manager: UserManager
     private val store = ViewModelStore()
-    private val user = "flashcardswipe"
+    private val user = TestAccounts.id("flashcardswipe")
 
     @Before fun setup() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries().build()
         manager = UserManager.getInstance(context)
-        manager.register(user, "testpassword")
-        check(manager.login(user, "testpassword"))
+
+        check(testSignIn(manager, user))
         val quizId = runBlocking {
             db.quizDao().insertQuizWithQuestions(
-                QuizEntity(title = "Bộ thẻ kiểm tra", topic = "Android", durationMinutes = 5),
+                QuizEntity(ownerId = user, title = "Bộ thẻ kiểm tra", topic = "Android", durationMinutes = 5),
                 listOf("Câu hỏi thứ nhất", "Câu hỏi thứ hai").map { text ->
                     QuestionEntity(quizId = 0, text = text,
                         options = listOf("Đáp án đúng", "Đáp án sai"), correctOptionIndex = 0)
@@ -57,8 +57,8 @@ class FlashcardSwipeTest {
             override suspend fun generateQuizFromText(prompt: String): Result<GeneratedQuizJson> = error("No AI calls expected")
             override suspend fun getExplanationForAnswer(questionText: String, options: List<String>, correctAnswer: String, userAnswer: String): Result<String> = error("No AI calls expected")
         }
-        val vm = QuizViewModel(QuizRepository(db.quizDao(), db.quizSessionDao(), db.folderDao()),
-            unusedAI, manager, ReviewRepository(db))
+        val vm = QuizViewModel(QuizRepository(db, manager.sessionManager),
+            unusedAI, manager, ReviewRepository(db, manager.sessionManager))
         store.put("quiz", vm)
         compose.setContent { MyApplicationTheme { FlashcardScreen(vm, quizId, onNavigateBack = {}) } }
         compose.waitUntil(15000) {
@@ -68,7 +68,7 @@ class FlashcardSwipeTest {
 
     @After fun close() {
         store.clear()
-        manager.logout()
+        testSignOut(manager)
         db.close()
     }
 

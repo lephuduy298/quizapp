@@ -9,6 +9,11 @@ import retrofit2.converter.moshi.MoshiConverterFactory
 import java.util.concurrent.TimeUnit
 
 object RetrofitClient {
+    val authApiService: AuthApiService by lazy {
+        Retrofit.Builder().baseUrl(com.example.BuildConfig.BACKEND_BASE_URL)
+            .client(OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build())
+            .addConverterFactory(MoshiConverterFactory.create(moshi)).build().create(AuthApiService::class.java)
+    }
     private const val BASE_URL = "https://generativelanguage.googleapis.com/"
 
     private val moshi = Moshi.Builder()
@@ -20,7 +25,7 @@ object RetrofitClient {
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .addInterceptor(HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BODY
+            level = HttpLoggingInterceptor.Level.NONE
         })
         .build()
 

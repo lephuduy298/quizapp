@@ -39,22 +39,22 @@ class ReviewDueReminderTest {
         shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).allowMainThreadQueries().build()
         manager = UserManager.getInstance(context)
-        login("student")
+        login(TestAccounts.id("student"))
         manager.setReviewReminderEnabled(true)
         alarms = context.getSystemService(AlarmManager::class.java)
         notifications = context.getSystemService(NotificationManager::class.java)
-        controller = ReviewReminderController(context, db, manager) { now }
+        controller = ReviewReminderController(context, ReviewRepository(db, manager.sessionManager), manager) { now }
     }
 
-    @After fun close() { db.close(); manager.logout() }
+    @After fun close() { db.close(); testSignOut(manager) }
 
     private fun login(user: String) {
-        manager.register(user, "testpassword")
-        check(manager.login(user, "testpassword"))
+
+        check(testSignIn(manager, user))
     }
 
-    private suspend fun card(due: Long?, user: String = "student"): QuestionEntity {
-        val quiz = db.quizDao().insertQuiz(QuizEntity(title = "Đề", topic = "Android", durationMinutes = 5))
+    private suspend fun card(due: Long?, user: String = TestAccounts.id("student")): QuestionEntity {
+        val quiz = db.quizDao().insertQuiz(QuizEntity(ownerId = TestAccounts.STUDENT, title = "Đề", topic = "Android", durationMinutes = 5))
         val q = QuestionEntity(quizId = quiz, text = "Câu hỏi $quiz", options = listOf("A", "B"), correctOptionIndex = 0)
         val saved = q.copy(id = db.quizDao().insertQuestion(q))
         db.reviewDao().save(ReviewProgressEntity(user, saved.id, 1, nextReviewAt = due))
@@ -87,9 +87,9 @@ class ReviewDueReminderTest {
         controller.refresh()
         assertNotNull(notice())
         notifications.cancel(ReviewDueReminder.NOTIFICATION_ID)
-        ReviewReminderController(context, db, manager) { now }.refresh()
+        ReviewReminderController(context, ReviewRepository(db, manager.sessionManager), manager) { now }.refresh()
         assertNull(notice())
-        ReviewRepository(db) { now }.rate("student", q.id, 1, ReviewRating.AGAIN, "next-review")
+        testReview(db) { now }.rate(TestAccounts.id("student"), q.id, 1, ReviewRating.AGAIN, "next-review")
         controller.refresh()
         assertEquals(now + 600_000, scheduledAt())
         now += 600_000
@@ -102,17 +102,17 @@ class ReviewDueReminderTest {
         card(now + 600_000)
         controller.refresh()
         assertNotNull(notice())
-        manager.logout()
+        testSignOut(manager)
         controller.refresh()
         assertNull(notice())
         assertNull(scheduledAt())
-        login("other")
+        login(TestAccounts.id("other"))
         assertFalse(manager.isReviewReminderEnabled())
         manager.setReviewReminderEnabled(true)
         controller.refresh()
         assertNull(notice())
         assertNull(scheduledAt())
-        login("student")
+        login(TestAccounts.id("student"))
         controller.refresh()
         assertNotNull(scheduledAt())
         manager.setReviewReminderEnabled(false)
@@ -126,7 +126,7 @@ class ReviewDueReminderTest {
         controller.refresh()
         shadowOf(alarms).scheduledAlarms.toList().forEach { it.operation?.let(alarms::cancel) }
         assertNull(scheduledAt())
-        ReviewReminderController(context, db, manager) { now }.refresh()
+        ReviewReminderController(context, ReviewRepository(db, manager.sessionManager), manager) { now }.refresh()
         assertEquals(now + 600_000, scheduledAt())
         assertNull(notice())
     }

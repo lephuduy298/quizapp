@@ -59,6 +59,7 @@ fun AuthScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var successMessage by remember { mutableStateOf<String?>(null) }
 
+    val authBusy by viewModel.authBusy.collectAsState()
     val scrollState = rememberScrollState()
 
     Surface(
@@ -188,6 +189,7 @@ fun AuthScreen(
 
                     // Username field
                     OutlinedTextField(
+                        enabled = !authBusy,
                         value = username,
                         onValueChange = { 
                             username = it
@@ -215,6 +217,7 @@ fun AuthScreen(
 
                     // Password field
                     OutlinedTextField(
+                        enabled = !authBusy,
                         value = password,
                         onValueChange = { 
                             password = it
@@ -271,6 +274,7 @@ fun AuthScreen(
                     // Confirm password field (only in register mode)
                     if (isRegisterMode) {
                         OutlinedTextField(
+                        enabled = !authBusy,
                             value = confirmPassword,
                             onValueChange = { 
                                 confirmPassword = it
@@ -327,6 +331,7 @@ fun AuthScreen(
 
                     // Primary submit button
                     Button(
+                        enabled = !authBusy,
                         onClick = {
                             focusManager.clearFocus()
                             performSubmit(
@@ -349,7 +354,7 @@ fun AuthScreen(
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(
-                            text = if (isRegisterMode) "Đăng Ký Ngay" else "Xác Nhận Đăng Nhập",
+                            text = if (authBusy) "Đang kết nối…" else if (isRegisterMode) "Đăng Ký Ngay" else "Xác Nhận Đăng Nhập",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -438,24 +443,15 @@ private fun performSubmit(
             return
         }
 
-        // Action register
-        val registered = viewModel.register(sanitizedUser, password)
-        if (registered) {
+    }
+    viewModel.authenticate(isRegisterMode, sanitizedUser, password) { error ->
+        if (error != null) setErrorMessage(error)
+        else {
             setErrorMessage(null)
-            setSuccessMessage("Đăng ký tài khoản thành công! Hãy đăng nhập.")
-            toggleMode()
-        } else {
-            setErrorMessage("Tài khoản đã tồn tại hoặc không hợp lệ!")
-        }
-    } else {
-        // Action login
-        val loggedIn = viewModel.login(sanitizedUser, password)
-        if (loggedIn) {
-            setErrorMessage(null)
-            setSuccessMessage("Đăng nhập thành công!")
-            onSuccess()
-        } else {
-            setErrorMessage("Tên đăng nhập hoặc mật khẩu sai. Thử lại!")
+            if (isRegisterMode) {
+                setSuccessMessage("Đăng ký thành công. Hãy đăng nhập.")
+                toggleMode()
+            } else onSuccess()
         }
     }
 }

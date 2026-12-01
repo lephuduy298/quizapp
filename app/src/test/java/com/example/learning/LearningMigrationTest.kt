@@ -32,16 +32,16 @@ class LearningMigrationTest {
             old.version = 2
         }
         val db = Room.databaseBuilder(context, AppDatabase::class.java, name).allowMainThreadQueries()
-            .addMigrations(AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4).build()
+            .addMigrations(AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5).build()
         try {
-            val quiz = requireNotNull(db.quizDao().getQuizWithQuestionsById(1))
+            val quiz = requireNotNull(db.quizDao().getQuizWithQuestionsById(1, com.example.data.local.LegacyOwners.SHARED))
             assertEquals("Existing", quiz.quiz.title)
             assertEquals(1, quiz.questions.size)
             assertEquals(2, quiz.questions.single().difficulty)
             assertNull(quiz.questions.single().skillId)
             assertEquals(1, quiz.questions.single().contentVersion)
-            assertEquals(100.0, requireNotNull(db.quizSessionDao().getSessionById(1)).score, .01)
-            assertTrue(db.learningDao().skills().isEmpty())
+            assertEquals(100.0, requireNotNull(db.quizSessionDao().getSessionById(1, com.example.data.local.LegacyOwners.SHARED)).score, .01)
+            assertTrue(db.learningDao().skills(com.example.data.local.LegacyOwners.SHARED).isEmpty())
         } finally { db.close(); context.deleteDatabase(name) }
     }
 }

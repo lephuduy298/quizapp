@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import com.example.security.*
 
 data class ReviewEntry(val question: QuestionEntity, val quiz: QuizEntity?, val skill: SkillEntity?,
     val progress: ReviewProgressEntity?, val changed: Boolean) {
@@ -21,6 +22,7 @@ data class ReviewUiState(val loaded: Boolean = false, val entries: List<ReviewEn
 
 class ReviewViewModel(private val repository: ReviewRepository, private val user: String,
     private val refreshIntervalMillis: Long = 30_000) : ViewModel() {
+    private val lease = repository.sessionManager.captureOwner()
     val busy = MutableStateFlow(false)
     val error = MutableStateFlow<String?>(null)
     private val refresh = MutableStateFlow(0)
@@ -29,7 +31,8 @@ class ReviewViewModel(private val repository: ReviewRepository, private val user
         while (refreshIntervalMillis > 0) { delay(refreshIntervalMillis); emit(System.currentTimeMillis()) }
     }
     private val bank = combine(repository.questions, repository.quizzes, repository.skills) { q, z, s -> Triple(q, z, s) }
-    val state = combine(bank, repository.progress(user), time, refresh) { bank, progress, now, _ ->
+    val state = combine(bank, repository.progress(), time, refresh) { bank, progress, now, _ ->
+        if (!repository.sessionManager.isCurrent(lease)) return@combine ReviewUiState()
         val currentNow = maxOf(now, System.currentTimeMillis())
         val byQuestion = progress.associateBy { it.questionId }
         ReviewUiState(true, bank.first.filter(ReviewSummary::eligible).map { q ->
@@ -53,13 +56,13 @@ class ReviewViewModel(private val repository: ReviewRepository, private val user
         }
     }
     fun rate(entry: ReviewEntry, rating: ReviewRating, eventKey: String, onSaved: () -> Unit) = act {
-        check(repository.rate(user, entry.question.id, entry.question.contentVersion, rating, eventKey)) {
+        check(repository.rate(entry.question.id, entry.question.contentVersion, rating, eventKey, lease = lease)) {
             "Câu hỏi đã thay đổi hoặc không còn tồn tại. Hãy quay lại danh sách." }
         refresh()
         onSaved()
     }
     fun annotate(id: Long, note: String, favorite: Boolean, onSaved: () -> Unit) = act {
-        repository.annotate(user, id, note, favorite)
+        repository.annotate(id, note, favorite, lease = lease)
         onSaved()
     }
     companion object {

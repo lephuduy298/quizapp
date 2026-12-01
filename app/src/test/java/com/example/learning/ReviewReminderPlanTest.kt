@@ -8,7 +8,7 @@ import org.junit.Test
 class ReviewReminderPlanTest {
     private fun question(id: Long, version: Int = 1) = QuestionEntity(id, 1, "Câu $id", listOf("A", "B"), 0,
         contentVersion = version)
-    private fun progress(id: Long, due: Long?, version: Int = 1) = ReviewProgressEntity("student", id, version,
+    private fun progress(id: Long, due: Long?, version: Int = 1) = ReviewProgressEntity(TestAccounts.id("student"), id, version,
         nextReviewAt = due)
 
     @Test fun groupsDueCardsAndChoosesOnlyTheEarliestFutureDeadline() {

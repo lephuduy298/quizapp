@@ -21,7 +21,10 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
+import com.example.security.*
+import com.example.data.repository.AuthRepository
 
 sealed interface QuizGenerationState {
     object Idle : QuizGenerationState
@@ -50,8 +53,23 @@ class QuizViewModel(
     private val quizRepository: QuizRepository,
     private val aiRepository: AIRepository,
     private val userManager: UserManager,
-    private val reviewRepository: ReviewRepository
+    private val reviewRepository: ReviewRepository,
+    private val authRepository: AuthRepository? = null
 ) : ViewModel() {
+    val sessionManager = quizRepository.sessionManager
+    private val identityLease = runCatching { sessionManager.captureOwner() }.getOrNull()
+    val authBusy = MutableStateFlow(false)
+    val displayName = MutableStateFlow(sessionManager.state.value?.username)
+    private var accountJob: Job = SupervisorJob(viewModelScope.coroutineContext[Job])
+    private var quizLease: OwnerLease? = null
+    private fun launchOwned(lease: OwnerLease? = identityLease, block: suspend (OwnerLease) -> Unit) {
+        if (lease == null) return
+        CoroutineScope(viewModelScope.coroutineContext + accountJob).launch {
+            try { if (!sessionManager.isCurrent(lease)) throw DataAccessException(); block(lease) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if (sessionManager.isCurrent(lease)) reviewError.value = e.message }
+        }
+    }
     val reviewError = MutableStateFlow<String?>(null)
     private var quizEventKey = UUID.randomUUID().toString()
     private var quizOwner: String? = null
@@ -59,9 +77,11 @@ class QuizViewModel(
 
     suspend fun rateFlashcard(question: QuestionEntity, rating: ReviewRating, token: String): Boolean {
         val user = currentUser.value ?: return false
+        val lease = identityLease ?: return false
+        if (!sessionManager.isCurrent(lease)) return false
         reviewError.value = null
         return try {
-            val saved = reviewRepository.rate(user, question.id, question.contentVersion, rating, token)
+            val saved = reviewRepository.rate(question.id, question.contentVersion, rating, token, lease = lease)
             if (!saved) reviewError.value = "Câu hỏi đã thay đổi hoặc không còn tồn tại. Mở lại bộ thẻ để tiếp tục."
             saved
         } catch (e: CancellationException) { throw e }
@@ -94,8 +114,10 @@ class QuizViewModel(
     }
 
     fun refillStreakFreezes() {
-        userManager.refillStreakFreezes()
-        _streakFreezes.value = userManager.getStreakFreezes()
+        launchOwned { lease -> sessionManager.withOwnerWrite(lease) {
+            userManager.refillStreakFreezes()
+            _streakFreezes.value = userManager.getStreakFreezes()
+        } }
     }
 
     // Daily study reminder settings
@@ -111,66 +133,54 @@ class QuizViewModel(
     private val _reminderDays = MutableStateFlow(userManager.getReminderDays())
     val reminderDays: StateFlow<Set<Int>> = _reminderDays.asStateFlow()
 
-    init {
-        userManager.checkAndApplyStreakFreezes()
-        
-        // Auto-update streak on app start if already logged in
-        val user = userManager.getCurrentUser()
-        if (user != null) {
-            updateStreak()
-        }
-    }
-
     fun updateReminderSettings(enabled: Boolean, hour: Int, minute: Int, days: Set<Int>, context: android.content.Context) {
-        userManager.setReminderEnabled(enabled)
-        userManager.setReminderTime(hour, minute)
-        userManager.setReminderDays(days)
-        _reminderEnabled.value = enabled
-        _reminderHour.value = hour
-        _reminderMinute.value = minute
-        _reminderDays.value = days
-
-        if (enabled) {
-            com.example.reminder.StudyReminderHelper.scheduleReminder(context, hour, minute)
-        } else {
-            com.example.reminder.StudyReminderHelper.cancelReminder(context)
-        }
+        launchOwned { lease -> sessionManager.withOwnerWrite(lease) {
+            userManager.setReminderEnabled(enabled)
+            userManager.setReminderTime(hour, minute)
+            userManager.setReminderDays(days)
+            _reminderEnabled.value = enabled
+            _reminderHour.value = hour
+            _reminderMinute.value = minute
+            _reminderDays.value = days
+            if (enabled) {
+                com.example.reminder.StudyReminderHelper.scheduleReminder(context, hour, minute)
+            } else {
+                com.example.reminder.StudyReminderHelper.cancelReminder(context)
+            }
+        } }
     }
 
     fun updateStreak() {
-        val wasUpdated = userManager.updateStreak()
-        _streakCount.value = userManager.getActiveStreakCount()
-        _activeDates.value = userManager.getActiveDates()
-        _streakFreezes.value = userManager.getStreakFreezes()
-        
-        if (wasUpdated) {
-            _showStreakCelebration.value = userManager.getActiveStreakCount()
-            // Mark as shown today to prevent triggering again on app restart today
-            val todayStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date())
-            userManager.setLastWelcomeShownDate(todayStr)
-        }
-    }
-
-    fun login(username: String, password: String): Boolean {
-        val success = userManager.login(username, password)
-        if (success) {
-            userManager.checkAndApplyStreakFreezes()
-            updateStreak()
-            
-            _currentUser.value = userManager.getCurrentUser()
+        launchOwned { lease -> sessionManager.withOwnerWrite(lease) {
+            val wasUpdated = userManager.updateStreak()
             _streakCount.value = userManager.getActiveStreakCount()
-            _reminderEnabled.value = userManager.isReminderEnabled()
-            _reminderHour.value = userManager.getReminderHour()
-            _reminderMinute.value = userManager.getReminderMinute()
-            _reminderDays.value = userManager.getReminderDays()
-            _streakFreezes.value = userManager.getStreakFreezes()
             _activeDates.value = userManager.getActiveDates()
-        }
-        return success
+            _streakFreezes.value = userManager.getStreakFreezes()
+            if (wasUpdated) {
+                _showStreakCelebration.value = userManager.getActiveStreakCount()
+                val todayStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date())
+                userManager.setLastWelcomeShownDate(todayStr)
+            }
+        } }
     }
 
-    fun register(username: String, password: String): Boolean {
-        return userManager.register(username, password)
+    fun authenticate(register: Boolean, username: String, password: String, complete: (String?) -> Unit) {
+        if (authBusy.value) return
+        authBusy.value = true
+        viewModelScope.launch {
+            try {
+                val auth = requireNotNull(authRepository) { "Backend chưa được cấu hình." }
+                if (register) auth.register(username, password) else auth.login(username, password)
+                complete(null)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                complete(when (e) {
+                    is java.io.IOException -> "Không thể kết nối backend. Kiểm tra mạng và địa chỉ máy chủ."
+                    is retrofit2.HttpException -> when(e.code()) { 401 -> "Tên đăng nhập hoặc mật khẩu không đúng."; 429 -> "Quá nhiều lần thử. Vui lòng đợi rồi thử lại."; 409 -> "Tên đăng nhập đã được sử dụng."; else -> "Yêu cầu không hợp lệ. Mật khẩu đăng ký cần 15–128 ký tự." }
+                    else -> "Không thể mở phiên. Vui lòng đăng nhập lại."
+                })
+            } finally { authBusy.value = false }
+        }
     }
 
     fun logout() {
@@ -178,7 +188,7 @@ class QuizViewModel(
         _activeQuiz.value = ActiveQuizState()
         quizOwner = null
         reviewError.value = null
-        userManager.logout()
+        viewModelScope.launch { authRepository?.logout() ?: sessionManager.signOut() }
         _currentUser.value = null
         _streakCount.value = userManager.getActiveStreakCount()
         _reminderEnabled.value = false
@@ -205,26 +215,26 @@ class QuizViewModel(
 
     // Folder CRUD operations
     fun createFolder(name: String) {
-        viewModelScope.launch {
-            quizRepository.insertFolder(FolderEntity(name = name))
+        launchOwned { lease ->
+            quizRepository.insertFolder(FolderEntity(name = name), lease = lease)
         }
     }
 
     fun updateFolder(folderId: Long, name: String) {
-        viewModelScope.launch {
-            quizRepository.updateFolder(FolderEntity(id = folderId, name = name))
+        launchOwned { lease ->
+            quizRepository.updateFolder(FolderEntity(id = folderId, name = name), lease = lease)
         }
     }
 
     fun deleteFolder(folderId: Long) {
-        viewModelScope.launch {
-            quizRepository.deleteFolderById(folderId)
+        launchOwned { lease ->
+            quizRepository.deleteFolderById(folderId, lease = lease)
         }
     }
 
     fun moveQuizToFolder(quizId: Long, folderId: Long?) {
-        viewModelScope.launch {
-            quizRepository.updateQuizFolder(quizId, folderId)
+        launchOwned { lease ->
+            quizRepository.updateQuizFolder(quizId, folderId, lease = lease)
         }
     }
 
@@ -254,10 +264,12 @@ class QuizViewModel(
     // Capture image & request quiz generation from Gemini
     fun generateQuizFromImage(bitmap: Bitmap, promptAddition: String = "", targetQuizId: Long? = null, folderId: Long? = null) {
         _generationState.value = QuizGenerationState.Generating
-        viewModelScope.launch {
+        launchOwned { lease ->
             val result = aiRepository.generateQuizFromImage(bitmap, promptAddition)
+            if (!sessionManager.isCurrent(lease)) return@launchOwned
             result.fold(
                 onSuccess = { generated ->
+                    if (!sessionManager.isCurrent(lease)) return@launchOwned
                     try {
                         if (targetQuizId != null) {
                             // Add questions to existing quiz
@@ -269,7 +281,7 @@ class QuizViewModel(
                                     correctOptionIndex = q.correctOptionIndex
                                 )
                             }
-                            quizRepository.addQuestions(questionEntities)
+                            quizRepository.addQuestions(questionEntities, lease = lease)
                         } else {
                             // Persist NEW quiz to Database
                             val quizEntity = QuizEntity(
@@ -287,14 +299,17 @@ class QuizViewModel(
                                 )
                             }
 
-                            quizRepository.insertQuizWithQuestions(quizEntity, questionEntities)
+                            quizRepository.insertQuizWithQuestions(quizEntity, questionEntities, lease = lease)
                         }
                         _generationState.value = QuizGenerationState.Success
-                    } catch (e: Exception) {
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        if (!sessionManager.isCurrent(lease)) return@launchOwned
                         _generationState.value = QuizGenerationState.Error("DB error: " + (e.message ?: "Failed to save quiz."))
                     }
                 },
                 onFailure = { error ->
+                    if (!sessionManager.isCurrent(lease)) return@launchOwned
                     _generationState.value = QuizGenerationState.Error(error.message ?: "Unknown error while calling AI.")
                 }
             )
@@ -304,8 +319,9 @@ class QuizViewModel(
     // Generate quiz from text prompt
     fun generateQuizFromText(prompt: String, targetQuizId: Long? = null, folderId: Long? = null) {
         _generationState.value = QuizGenerationState.Generating
-        viewModelScope.launch {
+        launchOwned { lease ->
             val result = aiRepository.generateQuizFromText(prompt)
+            if (!sessionManager.isCurrent(lease)) return@launchOwned
             result.fold(
                 onSuccess = { generated ->
                     try {
@@ -319,7 +335,7 @@ class QuizViewModel(
                                     correctOptionIndex = q.correctOptionIndex
                                 )
                             }
-                            quizRepository.addQuestions(questionEntities)
+                            quizRepository.addQuestions(questionEntities, lease = lease)
                         } else {
                             // Persist NEW quiz to Database
                             val quizEntity = QuizEntity(
@@ -336,10 +352,12 @@ class QuizViewModel(
                                     correctOptionIndex = q.correctOptionIndex
                                 )
                             }
-                            quizRepository.insertQuizWithQuestions(quizEntity, questionEntities)
+                            quizRepository.insertQuizWithQuestions(quizEntity, questionEntities, lease = lease)
                         }
                         _generationState.value = QuizGenerationState.Success
-                    } catch (e: Exception) {
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        if (!sessionManager.isCurrent(lease)) return@launchOwned
                         _generationState.value = QuizGenerationState.Error("DB error: " + (e.message ?: "Failed to save quiz."))
                     }
                 },
@@ -352,26 +370,26 @@ class QuizViewModel(
 
     // Create a mock default or quick manual quiz
     fun createQuickQuiz(title: String, topic: String, duration: Int, questionsList: List<QuestionEntity>, folderId: Long? = null) {
-        viewModelScope.launch {
+        launchOwned { lease ->
             val quizEntity = QuizEntity(title = title, topic = topic, durationMinutes = duration, folderId = folderId)
-            quizRepository.insertQuizWithQuestions(quizEntity, questionsList)
+            quizRepository.insertQuizWithQuestions(quizEntity, questionsList, lease = lease)
         }
     }
 
     fun addQuestion(quizId: Long, text: String, options: List<String>, correctIndex: Int) {
-        viewModelScope.launch {
+        launchOwned { lease ->
             val question = QuestionEntity(
                 quizId = quizId,
                 text = text,
                 options = options,
                 correctOptionIndex = correctIndex
             )
-            quizRepository.addQuestion(question)
+            quizRepository.addQuestion(question, lease = lease)
         }
     }
 
     fun updateQuestion(questionId: Long, quizId: Long, text: String, options: List<String>, correctIndex: Int) {
-        viewModelScope.launch {
+        launchOwned { lease ->
             val question = QuestionEntity(
                 id = questionId,
                 quizId = quizId,
@@ -379,31 +397,31 @@ class QuizViewModel(
                 options = options,
                 correctOptionIndex = correctIndex
             )
-            quizRepository.updateQuestion(question)
+            quizRepository.updateQuestion(question, lease = lease)
         }
     }
 
     fun deleteQuestion(question: QuestionEntity) {
-        viewModelScope.launch {
-            quizRepository.deleteQuestion(question)
+        launchOwned { lease ->
+            quizRepository.deleteQuestion(question, lease = lease)
         }
     }
 
     // Delete a particular quiz
     fun deleteQuiz(quizId: Long) {
-        viewModelScope.launch {
-            quizRepository.deleteQuizById(quizId)
+        launchOwned { lease ->
+            quizRepository.deleteQuizById(quizId, lease = lease)
         }
     }
 
     // --- QUIZ GAMEPLAY CONTROL ---
 
     fun loadQuizAndSession(quizId: Long, sessionId: Long) {
-        viewModelScope.launch {
-            val quizWithQuestions = quizRepository.getQuizWithQuestionsById(quizId)
-            val session = quizRepository.getSessionById(sessionId)
+        launchOwned { lease ->
+            val quizWithQuestions = quizRepository.getQuizWithQuestionsById(quizId, lease = lease)
+            val session = quizRepository.getSessionById(sessionId, lease = lease)
             
-            if (quizWithQuestions != null && session != null) {
+            if (quizWithQuestions != null && session != null && session.quizId == quizId && sessionManager.isCurrent(lease)) {
                 _activeQuiz.value = ActiveQuizState(
                     quizWithQuestions = quizWithQuestions,
                     currentQuestionIndex = 0,
@@ -419,6 +437,9 @@ class QuizViewModel(
 
     // Initialize an active quiz session
     fun startQuizSession(quizWithQuestions: QuizWithQuestions, mode: QuizMode) {
+        val lease = sessionManager.captureOwner()
+        if (quizWithQuestions.quiz.ownerId != lease.ownerId) return
+        quizLease = lease
         countdownTimer?.cancel()
         quizEventKey = UUID.randomUUID().toString()
         quizOwner = currentUser.value
@@ -445,8 +466,10 @@ class QuizViewModel(
     }
 
     private fun startTimer(seconds: Int) {
+        val lease = quizLease ?: return
         countdownTimer = object : CountDownTimer(seconds * 1000L, 1000L) {
             override fun onTick(millisUntilFinished: Long) {
+                if (!sessionManager.isCurrent(lease)) { cancel(); return }
                 val currentSecs = (millisUntilFinished / 1000).toInt()
                 _activeQuiz.value = _activeQuiz.value.copy(
                     secondsRemaining = currentSecs
@@ -454,6 +477,7 @@ class QuizViewModel(
             }
 
             override fun onFinish() {
+                if (!sessionManager.isCurrent(lease)) return
                 _activeQuiz.value = _activeQuiz.value.copy(
                     secondsRemaining = 0,
                     isTimerRunning = false
@@ -465,6 +489,7 @@ class QuizViewModel(
 
     // Select an answer for current active question
     fun selectAnswer(questionId: Long, optionIndex: Int) {
+        if (quizLease?.let(sessionManager::isCurrent) != true) return
         val currentState = _activeQuiz.value
         if (currentState.isSubmitted || submitting) return
         val question = currentState.quizWithQuestions?.questions?.find { it.id == questionId } ?: return
@@ -482,8 +507,8 @@ class QuizViewModel(
         if (currentState.quizMode == QuizMode.PRACTICE) {
             val user = quizOwner ?: return
             val token = "practice:$quizEventKey:$questionId"
-            viewModelScope.launch {
-                try { reviewRepository.recordAnswer(user, question.id, question.contentVersion, optionIndex, token) }
+            launchOwned { lease ->
+                try { reviewRepository.recordAnswer(question.id, question.contentVersion, optionIndex, token, lease = lease) }
                 catch (e: CancellationException) { throw e }
                 catch (e: Exception) { reviewError.value = "Không thể lưu kết quả ôn: ${e.message}" }
             }
@@ -504,6 +529,8 @@ class QuizViewModel(
 
     // Submit the quiz attempt, grade correctness & save log
     fun submitQuiz() {
+        val originalLease = quizLease ?: return
+        if (!sessionManager.isCurrent(originalLease)) return
         countdownTimer?.cancel()
         val currentState = _activeQuiz.value
         val quiz = currentState.quizWithQuestions ?: return
@@ -540,11 +567,11 @@ class QuizViewModel(
             answersMap = currentState.selectedAnswers
         )
 
-        viewModelScope.launch {
+        launchOwned(originalLease) { lease ->
             try {
-                val sessionId = reviewRepository.saveQuizSession(user, session, quiz.questions,
-                    eventPrefix = if (currentState.quizMode == QuizMode.EXAM) "exam:$runKey" else "practice:$runKey")
-                if (currentUser.value == user && quizEventKey == runKey) {
+                val sessionId = reviewRepository.saveQuizSession(session, quiz.questions,
+                    eventPrefix = if (currentState.quizMode == QuizMode.EXAM) "exam:$runKey" else "practice:$runKey", lease = lease)
+                if (sessionManager.isCurrent(lease) && currentUser.value == user && quizEventKey == runKey) {
                     _activeQuiz.value = currentState.copy(isSubmitted = true, isTimerRunning = false,
                         sessionEntity = session.copy(id = sessionId))
                     updateStreak()
@@ -574,7 +601,7 @@ class QuizViewModel(
 
         _loadingExplanations.value = _loadingExplanations.value + questionId
 
-        viewModelScope.launch {
+        launchOwned { lease ->
             val correctText = question.options.getOrNull(question.correctOptionIndex) ?: "N/A"
             val userText = question.options.getOrNull(selectedIndex) ?: "N/A"
 
@@ -585,8 +612,10 @@ class QuizViewModel(
                 userAnswer = userText
             )
 
+            if (!sessionManager.isCurrent(lease)) return@launchOwned
             result.fold(
                 onSuccess = { explanation ->
+                    if (!sessionManager.isCurrent(lease)) return@launchOwned
                     val updated = _explanations.value.toMutableMap()
                     updated[questionId] = explanation
                     _explanations.value = updated
@@ -606,17 +635,48 @@ class QuizViewModel(
         countdownTimer?.cancel()
     }
 
+    init {
+        viewModelScope.launch {
+            userManager.settingsChanges().collect {
+                val lease = identityLease ?: return@collect
+                try {
+                    sessionManager.withOwnerWrite(lease) {
+                        _streakCount.value = userManager.getActiveStreakCount(); _activeDates.value = userManager.getActiveDates()
+                        _reminderEnabled.value = userManager.isReminderEnabled(); _reminderHour.value = userManager.getReminderHour()
+                        _reminderMinute.value = userManager.getReminderMinute(); _reminderDays.value = userManager.getReminderDays()
+                        _streakFreezes.value = userManager.getStreakFreezes()
+                    }
+                } catch (_: DataAccessException) { /* The account changed while this refresh waited for the gate. */ }
+            }
+        }
+        viewModelScope.launch {
+            sessionManager.revision.collect {
+                accountJob.cancel(); accountJob = SupervisorJob(viewModelScope.coroutineContext[Job])
+                countdownTimer?.cancel(); quizLease = null; quizOwner = null; submitting = false
+                _activeQuiz.value = ActiveQuizState(); _generationState.value = QuizGenerationState.Idle
+                _explanations.value = emptyMap(); _loadingExplanations.value = emptySet(); reviewError.value = null
+                _currentUser.value = sessionManager.state.value?.id
+                displayName.value = sessionManager.state.value?.username
+                _streakCount.value = userManager.getActiveStreakCount(); _activeDates.value = userManager.getActiveDates()
+                _reminderEnabled.value = userManager.isReminderEnabled(); _reminderHour.value = userManager.getReminderHour()
+                _reminderMinute.value = userManager.getReminderMinute(); _reminderDays.value = userManager.getReminderDays()
+                _streakFreezes.value = userManager.getStreakFreezes(); _showStreakCelebration.value = null
+            }
+        }
+    }
+
     // Manual Factory provider to load without Hilt (robust setup)
     companion object {
         fun provideFactory(
             quizRepository: QuizRepository,
             aiRepository: AIRepository,
             userManager: UserManager,
-            reviewRepository: ReviewRepository
+            reviewRepository: ReviewRepository,
+            authRepository: AuthRepository? = null
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return QuizViewModel(quizRepository, aiRepository, userManager, reviewRepository) as T
+                return QuizViewModel(quizRepository, aiRepository, userManager, reviewRepository, authRepository) as T
             }
         }
     }

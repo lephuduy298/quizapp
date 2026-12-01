@@ -11,7 +11,6 @@ import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.layout.*
 import androidx.glance.text.*
-import androidx.glance.unit.ColorProvider
 import com.example.MainActivity
 import com.example.R
 
@@ -21,8 +20,8 @@ class FocusStudyWidget : StudyProgressWidget() {
     internal override fun Content(state: StudyWidgetState) {
         val tall = LocalSize.current.height >= 220.dp
         val wide = LocalSize.current.width >= 280.dp
-        val ink = ColorProvider(R.color.focus_widget_ink)
-        val muted = ColorProvider(R.color.focus_widget_muted)
+        val ink = widgetColor(R.color.focus_widget_ink)
+        val muted = widgetColor(R.color.focus_widget_muted)
         val open = Intent(LocalContext.current, MainActivity::class.java).apply {
             action = MainActivity.ACTION_WIDGET_REVIEW
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -79,7 +78,7 @@ class FocusStudyWidget : StudyProgressWidget() {
                 .background(ImageProvider(R.drawable.focus_widget_button)).clickable(actionStartActivity(open)),
                 contentAlignment = Alignment.Center) {
                 Text(if (state.user == null && !state.failed) "Đăng nhập" else "Ôn ngay",
-                    style = TextStyle(color = ColorProvider(R.color.focus_widget_on_accent),
+                    style = TextStyle(color = widgetColor(R.color.focus_widget_on_accent),
                         fontSize = 13.sp, fontWeight = FontWeight.Bold))
             }
         }
@@ -91,7 +90,7 @@ class FocusStudyWidget : StudyProgressWidget() {
             verticalAlignment = Alignment.Vertical.CenterVertically) {
             Image(ImageProvider(R.drawable.study_widget_flame), null, GlanceModifier.size(18.dp))
             Spacer(GlanceModifier.width(4.dp))
-            Text("${state.streak} ngày liên tiếp", style = TextStyle(color = ColorProvider(R.color.focus_widget_ink),
+            Text("${state.streak} ngày liên tiếp", style = TextStyle(color = widgetColor(R.color.focus_widget_ink),
                 fontSize = 11.sp, fontWeight = FontWeight.Medium), maxLines = 1)
         }
     }

@@ -15,7 +15,6 @@ import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.action.ActionParameters
 import androidx.glance.layout.*
 import androidx.glance.text.*
-import androidx.glance.unit.ColorProvider
 import com.example.MainActivity
 import com.example.QuizApplication
 import com.example.R
@@ -32,7 +31,8 @@ data class StudyWidgetState(
     val due: Int = 0,
     val questions: Int = 0,
     val activeToday: Boolean = false,
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    val lease: com.example.security.OwnerLease? = null
 )
 
 open class StudyProgressWidget : GlanceAppWidget() {
@@ -49,7 +49,9 @@ open class StudyProgressWidget : GlanceAppWidget() {
             LaunchedEffect(revision) {
                 current = withContext(Dispatchers.IO) { loadState(context) }
             }
-            Content(current)
+            val manager = (context.applicationContext as QuizApplication).container.sessionManager
+            val identityRevision by manager.revision.collectAsState()
+            Content(if (current.lease?.let(manager::isCurrent) == true) current else StudyWidgetState())
         }
     }
 
@@ -59,15 +61,16 @@ open class StudyProgressWidget : GlanceAppWidget() {
         // A login/logout can happen while Room is loading. Never publish that old account's snapshot.
         repeat(3) {
             val user = manager.getCurrentUser() ?: return StudyWidgetState()
+            val lease = container.sessionManager.captureOwner()
             val streak = manager.getActiveStreakCount()
             val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
             val activeToday = today in manager.getActiveDates()
             val result = try {
-                val summary = container.reviewRepository.summary(user)
-                StudyWidgetState(user, streak, summary.dueCount, summary.questionCount, activeToday)
+                val summary = container.reviewRepository.summary()
+                StudyWidgetState(container.sessionManager.state.value?.username, streak, summary.dueCount, summary.questionCount, activeToday, lease = lease)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { StudyWidgetState(user = user, failed = true) }
-            if (manager.getCurrentUser() == user) return result
+            if (container.sessionManager.isCurrent(lease)) return result
         }
         return StudyWidgetState(failed = true)
     }
@@ -76,9 +79,9 @@ open class StudyProgressWidget : GlanceAppWidget() {
     internal open fun Content(state: StudyWidgetState) {
         val wide = LocalSize.current.width >= 280.dp
         val tall = LocalSize.current.height >= 220.dp
-        val ink = ColorProvider(R.color.study_widget_ink)
-        val muted = ColorProvider(R.color.study_widget_muted)
-        val accent = ColorProvider(R.color.study_widget_accent)
+        val ink = widgetColor(R.color.study_widget_ink)
+        val muted = widgetColor(R.color.study_widget_muted)
+        val accent = widgetColor(R.color.study_widget_accent)
         val open = Intent(LocalContext.current, MainActivity::class.java).apply {
             action = MainActivity.ACTION_WIDGET_REVIEW
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -147,7 +150,7 @@ open class StudyProgressWidget : GlanceAppWidget() {
                 .background(ImageProvider(R.drawable.study_widget_button)).cornerRadius(16.dp)
                 .clickable(actionStartActivity(open)), contentAlignment = Alignment.Center) {
                 Text(if (state.user == null && !state.failed) "Đăng nhập" else "Ôn ngay",
-                    style = TextStyle(color = ColorProvider(R.color.study_widget_on_accent),
+                    style = TextStyle(color = widgetColor(R.color.study_widget_on_accent),
                         fontSize = 13.sp, fontWeight = FontWeight.Bold))
             }
         }
@@ -161,13 +164,13 @@ open class StudyProgressWidget : GlanceAppWidget() {
             Text(when {
                 state.questions == 0 -> "Chưa có câu hỏi"
                 else -> "${state.due} câu đến hạn"
-            }, style = TextStyle(color = ColorProvider(R.color.study_widget_ink),
+            }, style = TextStyle(color = widgetColor(R.color.study_widget_ink),
                 fontSize = 12.sp, fontWeight = FontWeight.Medium), maxLines = 1)
             if (expanded) Text(when {
                 state.questions == 0 -> "Thêm câu hỏi mới"
                 state.due == 0 -> "Đã bắt kịp lịch ôn"
                 else -> "Sẵn sàng để ôn tập"
-            }, style = TextStyle(color = ColorProvider(R.color.study_widget_muted), fontSize = 11.sp), maxLines = 2)
+            }, style = TextStyle(color = widgetColor(R.color.study_widget_muted), fontSize = 11.sp), maxLines = 2)
         }
     }
 
